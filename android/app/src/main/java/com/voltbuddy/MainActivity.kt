@@ -77,7 +77,6 @@ class MainActivity : Activity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             runOnUiThread { refreshBatteryLabel() }
         }
-        currentAlertExpression = pluggyView.expression
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -501,6 +500,7 @@ class MainActivity : Activity() {
             "reminding" -> "speaking"
             else -> alert.optString("expression", "concerned")
         }
+        currentAlertExpression = alert.optString("expression", "concerned")
         pluggyMessage.text = alert.optString("message")
         pluggyHint.text = when (alertStatus) {
             "snoozed" -> "Taking a tiny nap. I’ll check again in two minutes."

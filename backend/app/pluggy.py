@@ -15,6 +15,7 @@ DEFAULT_SETTINGS = {
     "intensity": "balanced",
 }
 SNOOZE_SECONDS = 120
+READING_MAX_AGE_SECONDS = 30
 INTENSITIES = {"quiet", "balanced", "playful"}
 
 
@@ -65,7 +66,9 @@ class PluggyService:
                     device TEXT PRIMARY KEY,
                     percentage INTEGER NOT NULL,
                     charging INTEGER NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    reading_at TEXT NOT NULL,
+                    connected INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS alerts (
                     id TEXT PRIMARY KEY,
@@ -79,6 +82,14 @@ class PluggyService:
                 );
                 """
             )
+            reading_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(readings)")
+            }
+            if "reading_at" not in reading_columns:
+                connection.execute("ALTER TABLE readings ADD COLUMN reading_at TEXT")
+                connection.execute("UPDATE readings SET reading_at = updated_at WHERE reading_at IS NULL")
+            if "connected" not in reading_columns:
+                connection.execute("ALTER TABLE readings ADD COLUMN connected INTEGER NOT NULL DEFAULT 1")
             setting_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(settings)")
             }
@@ -143,7 +154,23 @@ class PluggyService:
                     intensity,
                 ),
             )
+            self._evaluate_stored_readings(connection, _now())
         return self.get_settings()
+
+    def _evaluate_stored_readings(self, connection: sqlite3.Connection, now: datetime) -> None:
+        for reading in connection.execute(
+            "SELECT device, percentage, charging, reading_at FROM readings WHERE connected = 1"
+        ).fetchall():
+            if (now - datetime.fromisoformat(reading["reading_at"])).total_seconds() > READING_MAX_AGE_SECONDS:
+                continue
+            self._evaluate_alerts(
+                connection,
+                reading["device"],
+                reading["percentage"],
+                bool(reading["charging"]),
+                now,
+                force_crossing=True,
+            )
 
     def snapshot(self) -> dict[str, Any]:
         now = _now()
@@ -198,66 +225,78 @@ class PluggyService:
         now = _now()
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            settings = connection.execute(
-                "SELECT low_threshold, full_threshold FROM settings WHERE singleton = 1"
-            ).fetchone()
-            previous = connection.execute(
-                "SELECT percentage, charging FROM readings WHERE device = ?", (device,)
-            ).fetchone()
-            was_low = bool(previous and previous["percentage"] <= settings["low_threshold"])
-            was_full = bool(
-                previous
-                and previous["charging"]
-                and previous["percentage"] >= settings["full_threshold"]
+            self._evaluate_alerts(connection, device, percentage, charging, now)
+            connection.execute(
+                """
+                INSERT INTO readings (device, percentage, charging, updated_at, reading_at, connected)
+                VALUES (?, ?, ?, ?, ?, 1)
+                ON CONFLICT(device) DO UPDATE SET
+                    percentage = excluded.percentage,
+                    charging = excluded.charging,
+                    updated_at = excluded.updated_at,
+                    reading_at = excluded.reading_at,
+                    connected = 1
+                """,
+                (device, percentage, int(charging), _iso(now), _iso(now)),
             )
-            is_low = percentage <= settings["low_threshold"]
-            is_full = charging and percentage >= settings["full_threshold"]
-            for kind, applies, crossed in (
-                ("low", is_low, is_low and not was_low),
-                ("full", is_full, is_full and not was_full),
+            connection.commit()
+
+    def _evaluate_alerts(
+        self,
+        connection: sqlite3.Connection,
+        device: str,
+        percentage: int,
+        charging: bool,
+        now: datetime,
+        force_crossing: bool = False,
+    ) -> None:
+        settings = connection.execute(
+            "SELECT low_threshold, full_threshold FROM settings WHERE singleton = 1"
+        ).fetchone()
+        previous = connection.execute(
+            "SELECT percentage, charging FROM readings WHERE device = ?", (device,)
+        ).fetchone()
+        was_low = bool(previous and previous["percentage"] <= settings["low_threshold"])
+        was_full = bool(previous and previous["charging"] and previous["percentage"] >= settings["full_threshold"])
+        for kind, applies, crossed in (
+            ("low", percentage <= settings["low_threshold"], percentage <= settings["low_threshold"] and not was_low),
+            ("full", charging and percentage >= settings["full_threshold"], charging and percentage >= settings["full_threshold"] and not was_full),
+        ):
+            existing = connection.execute(
+                """SELECT id, status, percentage FROM alerts
+                   WHERE device = ? AND kind = ? AND status IN ('active', 'snoozed', 'reminding', 'dismissed')
+                   ORDER BY created_at DESC LIMIT 1""",
+                (device, kind),
+            ).fetchone()
+            if applies and (existing is None or existing["status"] == "dismissed") and (
+                crossed or (force_crossing and existing is None)
             ):
-                existing = connection.execute(
-                    """
-                    SELECT id, status FROM alerts
-                    WHERE device = ? AND kind = ? AND status != 'resolved'
-                    ORDER BY created_at DESC LIMIT 1
-                    """,
-                    (device, kind),
-                ).fetchone()
-                if applies and existing is None and crossed:
-                    connection.execute(
-                        """
-                        INSERT INTO alerts
-                            (id, device, kind, status, percentage, remind_at, created_at, updated_at)
-                        VALUES (?, ?, ?, 'active', ?, NULL, ?, ?)
-                        """,
-                        (str(uuid.uuid4()), device, kind, percentage, _iso(now), _iso(now)),
-                    )
-                elif applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding"}:
+                connection.execute(
+                    """INSERT INTO alerts
+                       (id, device, kind, status, percentage, remind_at, created_at, updated_at)
+                       VALUES (?, ?, ?, 'active', ?, NULL, ?, ?)""",
+                    (str(uuid.uuid4()), device, kind, percentage, _iso(now), _iso(now)),
+                )
+            elif applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding"}:
+                if existing["percentage"] != percentage:
                     connection.execute(
                         "UPDATE alerts SET percentage = ?, updated_at = ? WHERE id = ?",
                         (percentage, _iso(now), existing["id"]),
                     )
-                elif not applies and existing is not None:
-                    connection.execute(
-                        "UPDATE alerts SET status = 'resolved', remind_at = NULL, updated_at = ? WHERE id = ?",
-                        (_iso(now), existing["id"]),
-                    )
-            connection.execute(
-                """
-                INSERT INTO readings (device, percentage, charging, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(device) DO UPDATE SET
-                    percentage = excluded.percentage,
-                    charging = excluded.charging,
-                    updated_at = excluded.updated_at
-                """,
-                (device, percentage, int(charging), _iso(now)),
-            )
-            connection.commit()
+            elif not applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding"}:
+                connection.execute(
+                    "UPDATE alerts SET status = 'resolved', remind_at = NULL, updated_at = ? WHERE id = ?",
+                    (_iso(now), existing["id"]),
+                )
+
+    def mark_disconnected(self, device: str) -> None:
+        if device not in {"android", "windows"}:
+            raise ValueError("Unknown battery device.")
+        with self._connection() as connection:
+            connection.execute("UPDATE readings SET connected = 0 WHERE device = ?", (device,))
     def act(self, alert_id: str, action: str) -> dict[str, Any]:
         if action not in {"snooze", "dismiss", "remind"}:
-            raise ValueError("Action must be 'snooze' or 'dismiss'.")
+            raise ValueError("Action must be 'snooze', 'dismiss', or 'remind'.")
         now = _now()
         with self._connection() as connection:
             row = connection.execute(
@@ -291,7 +330,7 @@ class PluggyService:
             ).fetchall()
             for alert in due_rows:
                 reading = connection.execute(
-                    "SELECT percentage, charging FROM readings WHERE device = ?",
+                    "SELECT percentage, charging, connected, reading_at FROM readings WHERE device = ?",
                     (alert["device"],),
                 ).fetchone()
                 settings = connection.execute(
@@ -299,6 +338,8 @@ class PluggyService:
                 ).fetchone()
                 still_applies = bool(
                     reading
+                    and reading["connected"]
+                    and (now - datetime.fromisoformat(reading["reading_at"])).total_seconds() <= READING_MAX_AGE_SECONDS
                     and (
                         (
                             alert["kind"] == "low"

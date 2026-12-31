@@ -20,9 +20,10 @@ const emptyStatus = {
   },
 };
 
-function BatteryCard({ device, label, icon, battery }) {
+function BatteryCard({ device, label, battery }) {
   const percent = battery?.percentage;
   const known = typeof percent === "number";
+  const stale = known && !battery?.connected;
   const charging = battery?.charging;
   const chargeLabel = charging === null || charging === undefined
     ? "Charging status unavailable"
@@ -32,7 +33,7 @@ function BatteryCard({ device, label, icon, battery }) {
   return (
     <article className={`device-card ${device}`}>
       <div className="card-top">
-        <div className="device-icon" aria-hidden="true">{icon}</div>
+        <div className={`device-icon ${device}`} aria-hidden="true" />
         <div className="connection">
           <span className={`status-dot ${battery?.connected ? "online" : ""}`} />
           {battery?.connected ? "Connected" : "Disconnected"}
@@ -41,7 +42,7 @@ function BatteryCard({ device, label, icon, battery }) {
       <h2>{label}</h2>
       <div className="battery-reading">
         <strong>{known ? `${percent}%` : "--"}</strong>
-        <span>{known ? "battery" : "No reading yet"}</span>
+        <span>{stale ? "last reading" : known ? "battery" : "No reading yet"}</span>
       </div>
       <div className="battery-track" aria-label={known ? `${percent}% battery` : "Battery level unavailable"}>
         <div className="battery-fill" style={{ width: `${known ? percent : 0}%` }} />
@@ -52,7 +53,9 @@ function BatteryCard({ device, label, icon, battery }) {
       </p>
       {!battery?.connected && (
         <p className="card-hint">
-          {device === "phone" ? "Open VoltBuddy on Android and connect to this laptop." : "Waiting for the Windows battery monitor."}
+          {stale
+            ? "Disconnected — showing the last reading received."
+            : device === "phone" ? "Open VoltBuddy on Android and connect to this laptop." : "Waiting for the Windows battery monitor."}
         </p>
       )}
       {battery?.connected && !known && device === "laptop" && (
@@ -73,6 +76,7 @@ export default function App() {
   const [settingsDraft, setSettingsDraft] = useState(emptyStatus.pluggy.settings);
   const [settingsMessage, setSettingsMessage] = useState("");
   const lastAnnouncedAlert = useRef("");
+  const lastNotifiedAlert = useRef("");
   const settingsDirty = useRef(false);
 
   const pluggy = status.pluggy || emptyStatus.pluggy;
@@ -199,9 +203,9 @@ export default function App() {
       settings.notifications_enabled &&
       "Notification" in window &&
       Notification.permission === "granted" &&
-      lastAnnouncedAlert.current !== `notification:${eventKey}`
+      lastNotifiedAlert.current !== eventKey
     ) {
-      lastAnnouncedAlert.current = `notification:${eventKey}`;
+      lastNotifiedAlert.current = eventKey;
       new Notification("Pluggy has a battery tip", {
         body: activeAlert.message,
         tag: eventKey,
@@ -314,8 +318,8 @@ export default function App() {
       )}
 
       <section className="device-grid" aria-label="Device battery status">
-        <BatteryCard device="phone" label="Android phone" icon="▯" battery={status.android} />
-        <BatteryCard device="laptop" label="Windows laptop" icon="▱" battery={status.windows} />
+          <BatteryCard device="phone" label="Android phone" battery={status.android} />
+          <BatteryCard device="laptop" label="Windows laptop" battery={status.windows} />
       </section>
 
       <section className="pluggy-panel" aria-label="Pluggy battery companion">

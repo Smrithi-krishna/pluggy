@@ -2,6 +2,7 @@ import asyncio
 import hmac
 import ipaddress
 import json
+from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from json import JSONDecodeError
 
@@ -29,7 +30,7 @@ async def require_pairing_token(request: Request) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    print(f"VoltBuddy pairing token (keep private): {security.token}")
+    print("VoltBuddy pairing token is available from /api/pairing-token on this computer.")
     monitor_task = asyncio.create_task(monitor_windows_battery(state))
     reminder_task = asyncio.create_task(reminder_loop())
     try:
@@ -73,7 +74,14 @@ async def get_pairing_token(request: Request) -> dict:
         loopback = client_ip.is_loopback or bool(mapped_ip and mapped_ip.is_loopback)
     except ValueError:
         loopback = False
-    if not loopback:
+    host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
+    local_hosts = {"localhost", "127.0.0.1", "::1"}
+    origin = request.headers.get("origin")
+    origin_is_local = True
+    if origin:
+        parsed_origin = urlparse(origin)
+        origin_is_local = parsed_origin.scheme in {"http", "https"} and parsed_origin.hostname in local_hosts
+    if not loopback or host not in local_hosts or not origin_is_local:
         raise HTTPException(status_code=403, detail="Pairing token can only be read locally.")
     return {"token": security.token}
 
@@ -171,6 +179,8 @@ async def android_socket(websocket: WebSocket) -> None:
             await websocket.send_json({"type": "ack", "received": True})
             await state.update_android(update.percentage, update.charging)
     except WebSocketDisconnect:
+        pass
+    finally:
         state.android_clients.discard(websocket)
         await state.set_android_connected(bool(state.android_clients))
 

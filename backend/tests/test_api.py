@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from datetime import datetime
 
@@ -108,6 +109,36 @@ def test_windows_battery_reader_keeps_missing_sensor_and_unknown_plug_state(monk
 
     monkeypatch.setattr(monitor.psutil, "sensors_battery", lambda: Battery())
     assert monitor.read_windows_battery() == (41, None)
+
+
+def test_windows_monitor_survives_unexpected_reader_exception(tmp_path) -> None:
+    service = PluggyService(tmp_path / "monitor.sqlite3")
+    battery_state = BatteryState(service)
+    calls = 0
+
+    def reader() -> tuple[int | None, bool | None]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("unexpected sensor failure")
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(monitor.monitor_windows_battery(battery_state, 0, reader))
+    assert battery_state.windows.connected is False
+
+
+def test_broadcast_removes_client_that_raises_unexpected_exception(tmp_path) -> None:
+    class BrokenClient:
+        async def send_json(self, message) -> None:
+            raise ValueError("socket failed")
+
+    service = PluggyService(tmp_path / "broadcast.sqlite3")
+    battery_state = BatteryState(service)
+    client = BrokenClient()
+    battery_state.dashboard_clients.add(client)
+    asyncio.run(battery_state.broadcast())
+    assert client not in battery_state.dashboard_clients
 
 
 def test_android_low_battery_crossing_alert_is_broadcast_to_windows() -> None:
@@ -227,7 +258,7 @@ def test_settings_api_preserves_existing_preferences_for_legacy_threshold_update
 
 
 def test_api_requires_pairing_token_and_limits_token_discovery_to_loopback() -> None:
-    with TestClient(main.app, client=("127.0.0.1", 12345)) as local_client:
+    with TestClient(main.app, client=("127.0.0.1", 12345), headers={"Host": "localhost:8000"}) as local_client:
         token = local_client.get("/api/pairing-token")
         assert token.status_code == 200
         assert len(token.json()["token"]) >= 32
@@ -242,8 +273,21 @@ def test_api_requires_pairing_token_and_limits_token_discovery_to_loopback() -> 
         )
         assert authenticated.status_code == 200
 
-    with TestClient(main.app, client=("192.0.2.10", 12345)) as network_client:
+    with TestClient(main.app, client=("192.0.2.10", 12345), headers={"Host": "localhost:8000"}) as network_client:
         assert network_client.get("/api/pairing-token").status_code == 403
+
+
+def test_pairing_token_rejects_rebinding_host_and_origin() -> None:
+    with TestClient(main.app, client=("127.0.0.1", 12345)) as client:
+        assert client.get("/api/pairing-token", headers={"Host": "attacker.example"}).status_code == 403
+        assert client.get(
+            "/api/pairing-token",
+            headers={"Host": "localhost:8000", "Origin": "http://attacker.example"},
+        ).status_code == 403
+        assert client.get(
+            "/api/pairing-token",
+            headers={"Host": "localhost:8000", "Origin": "http://localhost:5173"},
+        ).status_code == 200
 
 
 def test_websockets_require_pairing_token() -> None:
@@ -353,3 +397,37 @@ def test_fully_charged_alert_requires_charging_state(tmp_path) -> None:
     alert = store.snapshot()["alerts"][0]
     assert alert["kind"] == "full"
     assert alert["expression"] == "happy"
+
+
+def test_lowering_threshold_evaluates_existing_reading_immediately(tmp_path) -> None:
+    store = PluggyService(tmp_path / "threshold-change.sqlite3")
+    store.record_battery("android", 30, False)
+    assert store.snapshot()["alerts"] == []
+    store.update_settings(35, 100)
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "low"
+
+
+def test_identical_readings_do_not_touch_active_alert(tmp_path) -> None:
+    store = PluggyService(tmp_path / "dedupe-updated-at.sqlite3")
+    store.record_battery("android", 18, False)
+    alert = store.snapshot()["alerts"][0]
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE alerts SET updated_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert["id"],))
+    store.record_battery("android", 18, False)
+    with sqlite3.connect(store.database_path) as connection:
+        updated_at = connection.execute("SELECT updated_at FROM alerts WHERE id = ?", (alert["id"],)).fetchone()[0]
+    assert updated_at == "2000-01-01T00:00:00+00:00"
+
+
+def test_disconnected_reading_cannot_reactivate_due_reminder(tmp_path) -> None:
+    store = PluggyService(tmp_path / "stale-reading.sqlite3")
+    store.record_battery("android", 18, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(alert_id, "snooze")
+    store.mark_disconnected("android")
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert_id,))
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"] == []

@@ -75,7 +75,7 @@ python -m pip install -r backend\requirements.txt
 python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
 ```
 
-On startup, copy the **VoltBuddy pairing token** from the terminal into the Android app. Treat it as a password: do not paste it into a public chat, screenshot, issue, or repository. It is generated once and saved beside the SQLite database so it remains stable across restarts. To supply your own stable token, set `VOLTBUDDY_PAIRING_TOKEN` to a random value of at least 32 characters before starting the backend. Do not commit the value.
+Open `http://localhost:8000/api/pairing-token` in a browser on the backend laptop to retrieve the **VoltBuddy pairing token**, then enter it in the Android app. Treat it as a password: do not paste it into a public chat, screenshot, issue, or repository. It is generated once and saved beside the SQLite database so it remains stable across restarts. To supply your own stable token, set `VOLTBUDDY_PAIRING_TOKEN` to a random value of at least 32 characters before starting the backend. Do not commit the value. The pairing-token endpoint only serves loopback requests with a local Host and Origin.
 
 Find the laptop's current Wi-Fi IPv4 address with `ipconfig`. The phone needs that address (not `localhost`) in its connection field; do not hardcode it in source. Allow the Python process or port 8000 through Windows Firewall only on a trusted private network.
 
@@ -172,7 +172,7 @@ npm run build
 
 Automated backend tests exercise status/auth, strict battery payload validation, WebSocket updates and disconnect state, settings persistence/synchronization, low/full threshold alerts and deduplication, and persistent reminder behavior. They use mocked Windows battery readings and an in-process test client; passing tests do not establish physical-device Wi-Fi behavior.
 
-Latest local verification: **19 backend tests passed** and **`npm run build` succeeded**. Pytest reports one upstream Starlette deprecation warning about its `httpx` test-client integration. A browser smoke check loaded the local dashboard, acquired the loopback pairing token, connected to the backend WebSocket, and showed the Windows `psutil` reading; Android remained disconnected as expected. The screenshot above is from that local browser session.
+Latest local verification: **23 backend tests passed** and **`npm run build` succeeded**. Pytest reports one upstream Starlette deprecation warning about its `httpx` test-client integration. Android compilation was not run because this checkout does not include a Gradle wrapper and no Gradle/Android SDK executable was available in the environment.
 
 ### Not verified in this environment
 
@@ -183,7 +183,7 @@ Latest local verification: **19 backend tests passed** and **`npm run build` suc
 - Waiting a full two minutes in a physical end-to-end demo (unit tests adjust the stored deadline to cover due/reminder logic)
 - Router/firewall settings on the target event network
 
-The Android SDK/JDK and physical phone were not available during the prior implementation work, so Android-specific claims above remain manual-test items. The local backend and frontend verification results should be added here only after running the commands in the current environment.
+Android build/install, physical phone pairing, and Windows network/firewall behavior remain manual-test items. The backend and frontend results above were run against the current checkout.
 
 ## Security and limitations
 

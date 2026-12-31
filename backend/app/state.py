@@ -28,6 +28,8 @@ class BatteryState:
 
     async def set_android_connected(self, connected: bool) -> None:
         async with self._lock:
+            if not connected:
+                self.pluggy.mark_disconnected("android")
             self.android = self.android.model_copy(
                 update={"connected": connected, "updated_at": utc_now()}
             )
@@ -40,6 +42,7 @@ class BatteryState:
                 percentage=percentage,
                 charging=charging,
                 updated_at=utc_now(),
+                reading_at=utc_now(),
             )
             self.pluggy.record_battery("android", percentage, charging)
         await self.broadcast()
@@ -53,9 +56,12 @@ class BatteryState:
                 percentage=percentage,
                 charging=charging,
                 updated_at=utc_now(),
+                reading_at=utc_now() if percentage is not None else self.windows.reading_at,
             )
             if percentage is not None and charging is not None:
                 self.pluggy.record_battery("windows", percentage, charging)
+            elif not connected:
+                self.pluggy.mark_disconnected("windows")
         await self.broadcast()
 
     async def broadcast(self) -> None:
@@ -71,6 +77,6 @@ class BatteryState:
                     await client.send_json(
                         {"type": "sync", "data": message} if android else message
                     )
-                except (OSError, RuntimeError, WebSocketDisconnect):
+                except Exception:
                     clients.discard(client)
 
