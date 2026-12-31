@@ -1,0 +1,355 @@
+import sqlite3
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from backend.app import main
+from backend.app.pluggy import PluggyService
+from backend.app import monitor
+from backend.app.security import PairingSecurity
+from backend.app.state import BatteryState
+
+
+@pytest.fixture(autouse=True)
+def isolate_pluggy_store(tmp_path, monkeypatch) -> None:
+    service = PluggyService(tmp_path / "pluggy.sqlite3")
+    monkeypatch.setattr(
+        main,
+        "security",
+        PairingSecurity(tmp_path / "pairing-token"),
+    )
+    monkeypatch.setattr(main, "pluggy", service)
+    monkeypatch.setattr(main, "state", BatteryState(service))
+
+
+def backend_client() -> TestClient:
+    return TestClient(
+        main.app,
+        headers={"Authorization": f"Bearer {main.security.token}"},
+    )
+
+
+def websocket_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {main.security.token}"}
+
+
+def dashboard_protocols() -> list[str]:
+    return ["voltbuddy-v1", f"token.{main.security.token}"]
+
+
+def test_health_and_status_endpoint() -> None:
+    with backend_client() as client:
+        assert client.get("/health").json() == {"status": "ok"}
+        response = client.get("/api/status")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["android"]["connected"] is False
+    assert data["android"]["percentage"] is None
+    assert data["pluggy"]["name"] == "Pluggy"
+    assert data["buddy"]["name"] == "Pluggy"
+
+
+def test_android_websocket_validates_updates_and_broadcasts() -> None:
+    with backend_client() as client:
+        with client.websocket_connect("/ws/dashboard", subprotocols=dashboard_protocols()) as dashboard:
+            initial = dashboard.receive_json()
+            assert initial["android"]["connected"] is False
+            with client.websocket_connect("/ws/android", headers=websocket_headers()) as android:
+                connected = dashboard.receive_json()
+                assert connected["android"]["connected"] is True
+                android.send_json({"percentage": 73, "charging": True})
+                update = dashboard.receive_json()
+                assert update["android"]["percentage"] == 73
+                assert update["android"]["charging"] is True
+                assert android.receive_json() == {"type": "ack", "received": True}
+
+
+def test_android_websocket_rejects_out_of_range_percentage() -> None:
+    with backend_client() as client:
+        with client.websocket_connect("/ws/android", headers=websocket_headers()) as android:
+            android.send_json({"percentage": 101, "charging": False})
+            assert android.receive_json()["type"] == "error"
+            assert client.get("/api/status").json()["android"]["percentage"] is None
+
+
+def test_android_websocket_rejects_coerced_charging_values() -> None:
+    with backend_client() as client:
+        with client.websocket_connect("/ws/android", headers=websocket_headers()) as android:
+            android.send_json({"percentage": 82, "charging": "true"})
+            assert android.receive_json()["type"] == "error"
+            assert client.get("/api/status").json()["android"]["percentage"] is None
+
+
+def test_android_disconnect_updates_connection_state() -> None:
+    with backend_client() as client:
+        with client.websocket_connect("/ws/android", headers=websocket_headers()):
+            assert client.get("/api/status").json()["android"]["connected"] is True
+        assert client.get("/api/status").json()["android"]["connected"] is False
+
+
+def test_windows_battery_reader_returns_percentage_and_plugged_state(monkeypatch) -> None:
+    class Battery:
+        percent = 64.6
+        power_plugged = True
+
+    monkeypatch.setattr(monitor.psutil, "sensors_battery", lambda: Battery())
+    assert monitor.read_windows_battery() == (65, True)
+
+
+def test_windows_battery_reader_keeps_missing_sensor_and_unknown_plug_state(monkeypatch) -> None:
+    class Battery:
+        percent = 41.2
+        power_plugged = None
+
+    monkeypatch.setattr(monitor.psutil, "sensors_battery", lambda: None)
+    assert monitor.read_windows_battery() == (None, None)
+
+    monkeypatch.setattr(monitor.psutil, "sensors_battery", lambda: Battery())
+    assert monitor.read_windows_battery() == (41, None)
+
+
+def test_android_low_battery_crossing_alert_is_broadcast_to_windows() -> None:
+    with backend_client() as client:
+        with client.websocket_connect("/ws/dashboard", subprotocols=dashboard_protocols()) as dashboard:
+            dashboard.receive_json()
+            with client.websocket_connect("/ws/android", headers=websocket_headers()) as android:
+                dashboard.receive_json()
+                android.send_json({"percentage": 42, "charging": False})
+                first = dashboard.receive_json()
+                android.receive_json()
+                assert first["buddy"]["alerts"] == []
+
+                android.send_json({"percentage": 19, "charging": False})
+                update = dashboard.receive_json()
+                assert update["buddy"]["alerts"][0]["device"] == "android"
+                assert update["buddy"]["alerts"][0]["kind"] == "low"
+                assert update["buddy"]["alerts"][0]["expression"] == "concerned"
+                assert update["buddy"]["alerts"][0]["percentage"] == 19
+                android.receive_json()
+
+
+def test_snooze_action_synchronizes_to_dashboard_and_android() -> None:
+    with backend_client() as client:
+        with client.websocket_connect("/ws/dashboard", subprotocols=dashboard_protocols()) as dashboard:
+            dashboard.receive_json()
+            with client.websocket_connect("/ws/android", headers=websocket_headers()) as android:
+                dashboard.receive_json()
+                android.send_json({"percentage": 18, "charging": False})
+                android.receive_json()
+                alert_state = dashboard.receive_json()
+                android.receive_json()
+                alert_id = alert_state["buddy"]["alerts"][0]["id"]
+
+                android.send_json({
+                    "type": "action",
+                    "action": "snooze",
+                    "alert_id": alert_id,
+                })
+                assert android.receive_json() == {"type": "ack", "received": True}
+                dashboard_state = dashboard.receive_json()
+                android_state = android.receive_json()
+                assert dashboard_state["buddy"]["alerts"][0]["status"] == "snoozed"
+                assert android_state["type"] == "sync"
+                assert android_state["data"]["buddy"]["alerts"][0]["status"] == "snoozed"
+
+
+def test_threshold_settings_validate_and_persist(tmp_path) -> None:
+    store = PluggyService(tmp_path / "settings.sqlite3")
+    assert store.get_settings() == {
+        "low_threshold": 20,
+        "full_threshold": 100,
+        "notifications_enabled": True,
+        "sound_enabled": True,
+        "intensity": "balanced",
+    }
+    assert store.update_settings(15, 95) == {
+        "low_threshold": 15,
+        "full_threshold": 95,
+        "notifications_enabled": True,
+        "sound_enabled": True,
+        "intensity": "balanced",
+    }
+    with pytest.raises(ValueError):
+        store.update_settings(95, 50)
+    assert PluggyService(tmp_path / "settings.sqlite3").get_settings() == {
+        "low_threshold": 15,
+        "full_threshold": 95,
+        "notifications_enabled": True,
+        "sound_enabled": True,
+        "intensity": "balanced",
+    }
+
+
+def test_settings_api_synchronizes_valid_thresholds_and_rejects_invalid_pair() -> None:
+    with backend_client() as client:
+        response = client.put("/api/pluggy/settings", json={
+            "low_threshold": 15,
+            "full_threshold": 95,
+        })
+        assert response.status_code == 200
+        assert response.json() == {
+            "low_threshold": 15,
+            "full_threshold": 95,
+            "notifications_enabled": True,
+            "sound_enabled": True,
+            "intensity": "balanced",
+        }
+        invalid = client.put("/api/pluggy/settings", json={
+            "low_threshold": 95,
+            "full_threshold": 95,
+        })
+        assert invalid.status_code == 422
+
+
+def test_settings_api_preserves_existing_preferences_for_legacy_threshold_update() -> None:
+    with backend_client() as client:
+        saved = client.put(
+            "/api/pluggy/settings",
+            json={
+                "low_threshold": 15,
+                "full_threshold": 95,
+                "notifications_enabled": False,
+                "sound_enabled": False,
+                "intensity": "quiet",
+            },
+        )
+        assert saved.status_code == 200
+        legacy = client.put(
+            "/api/pluggy/settings",
+            json={"low_threshold": 10, "full_threshold": 90},
+        )
+        assert legacy.status_code == 200
+        assert legacy.json()["notifications_enabled"] is False
+        assert legacy.json()["sound_enabled"] is False
+        assert legacy.json()["intensity"] == "quiet"
+
+
+def test_api_requires_pairing_token_and_limits_token_discovery_to_loopback() -> None:
+    with TestClient(main.app, client=("127.0.0.1", 12345)) as local_client:
+        token = local_client.get("/api/pairing-token")
+        assert token.status_code == 200
+        assert len(token.json()["token"]) >= 32
+        assert local_client.get("/api/status").status_code == 401
+        assert local_client.get(
+            "/api/status",
+            headers={"Authorization": f"Bearer {'x' * 32}"},
+        ).status_code == 401
+        authenticated = local_client.get(
+            "/api/status",
+            headers={"Authorization": f"Bearer {token.json()['token']}"},
+        )
+        assert authenticated.status_code == 200
+
+    with TestClient(main.app, client=("192.0.2.10", 12345)) as network_client:
+        assert network_client.get("/api/pairing-token").status_code == 403
+
+
+def test_websockets_require_pairing_token() -> None:
+    with TestClient(main.app) as client:
+        with pytest.raises(WebSocketDisconnect) as dashboard_error:
+            with client.websocket_connect("/ws/dashboard"):
+                pass
+        assert dashboard_error.value.code == 4401
+
+        with pytest.raises(WebSocketDisconnect) as android_error:
+            with client.websocket_connect("/ws/android"):
+                pass
+        assert android_error.value.code == 4401
+
+
+def test_preferences_persist_across_service_restart(tmp_path) -> None:
+    database = tmp_path / "preferences.sqlite3"
+    store = PluggyService(database)
+    store.update_settings(14, 92, False, False, "quiet")
+
+    restarted = PluggyService(database)
+    assert restarted.get_settings() == {
+        "low_threshold": 14,
+        "full_threshold": 92,
+        "notifications_enabled": False,
+        "sound_enabled": False,
+        "intensity": "quiet",
+    }
+
+
+def test_snooze_persists_and_reminds_only_if_condition_still_applies(tmp_path) -> None:
+    database = tmp_path / "reminders.sqlite3"
+    store = PluggyService(database)
+    store.record_battery("android", 50, False)
+    store.record_battery("android", 18, False)
+    alert = store.snapshot()["alerts"][0]
+
+    snoozed = store.act(alert["id"], "snooze")
+    assert snoozed["alerts"][0]["status"] == "snoozed"
+    assert snoozed["alerts"][0]["remind_at"] is not None
+    with sqlite3.connect(database) as connection:
+        updated_at = connection.execute(
+            "SELECT updated_at FROM alerts WHERE id = ?", (alert["id"],)
+        ).fetchone()[0]
+    delta = datetime.fromisoformat(snoozed["alerts"][0]["remind_at"]) - datetime.fromisoformat(updated_at)
+    assert delta.total_seconds() == 120
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (alert["id"],),
+        )
+
+    restarted_store = PluggyService(database)
+    assert restarted_store.remind_due() is True
+    assert restarted_store.snapshot()["alerts"][0]["status"] == "active"
+
+    restarted_store.act(alert["id"], "snooze")
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (alert["id"],),
+        )
+    restarted_store.record_battery("android", 24, False)
+    assert restarted_store.remind_due() is False
+    assert restarted_store.snapshot()["alerts"] == []
+
+
+def test_remind_action_is_persistent_and_realerts_after_two_minutes(tmp_path) -> None:
+    database = tmp_path / "remind-action.sqlite3"
+    store = PluggyService(database)
+    store.record_battery("android", 21, False)
+    store.record_battery("android", 20, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    reminding = store.act(alert_id, "remind")
+    assert reminding["alerts"][0]["status"] == "reminding"
+
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (alert_id,),
+        )
+    assert PluggyService(database).remind_due() is True
+    assert PluggyService(database).snapshot()["alerts"][0]["status"] == "active"
+
+
+def test_dismissed_condition_does_not_repeat_until_crossed_again(tmp_path) -> None:
+    store = PluggyService(tmp_path / "dismiss.sqlite3")
+    store.record_battery("android", 25, False)
+    store.record_battery("android", 19, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(alert_id, "dismiss")
+    store.record_battery("android", 17, False)
+    assert store.snapshot()["alerts"] == []
+
+    store.record_battery("android", 25, False)
+    store.record_battery("android", 19, False)
+    assert len(store.snapshot()["alerts"]) == 1
+    assert store.snapshot()["alerts"][0]["id"] != alert_id
+
+
+def test_fully_charged_alert_requires_charging_state(tmp_path) -> None:
+    store = PluggyService(tmp_path / "full.sqlite3")
+    store.update_settings(20, 90)
+    store.record_battery("windows", 92, False)
+    assert store.snapshot()["alerts"] == []
+    store.record_battery("windows", 92, True)
+    alert = store.snapshot()["alerts"][0]
+    assert alert["kind"] == "full"
+    assert alert["expression"] == "happy"

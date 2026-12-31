@@ -1,0 +1,399 @@
+import { useEffect, useRef, useState } from "react";
+import Pluggy from "./Pluggy.jsx";
+
+const apiBase = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+const socketBase = apiBase.replace(/^http/, "ws");
+
+const emptyStatus = {
+  android: { connected: false, percentage: null, charging: null },
+  windows: { connected: false, percentage: null, charging: null },
+  pluggy: {
+    name: "Pluggy",
+    settings: {
+      low_threshold: 20,
+      full_threshold: 100,
+      notifications_enabled: true,
+      sound_enabled: true,
+      intensity: "balanced",
+    },
+    alerts: [],
+  },
+};
+
+function BatteryCard({ device, label, icon, battery }) {
+  const percent = battery?.percentage;
+  const known = typeof percent === "number";
+  const charging = battery?.charging;
+  const chargeLabel = charging === null || charging === undefined
+    ? "Charging status unavailable"
+    : device === "laptop"
+      ? charging ? "Plugged in" : "On battery"
+      : charging ? "Charging" : "On battery";
+  return (
+    <article className={`device-card ${device}`}>
+      <div className="card-top">
+        <div className="device-icon" aria-hidden="true">{icon}</div>
+        <div className="connection">
+          <span className={`status-dot ${battery?.connected ? "online" : ""}`} />
+          {battery?.connected ? "Connected" : "Disconnected"}
+        </div>
+      </div>
+      <h2>{label}</h2>
+      <div className="battery-reading">
+        <strong>{known ? `${percent}%` : "--"}</strong>
+        <span>{known ? "battery" : "No reading yet"}</span>
+      </div>
+      <div className="battery-track" aria-label={known ? `${percent}% battery` : "Battery level unavailable"}>
+        <div className="battery-fill" style={{ width: `${known ? percent : 0}%` }} />
+      </div>
+      <p className="charge-status">
+        <span aria-hidden="true">{charging === true ? "⚡" : charging === false ? "◉" : "·"}</span>
+        {chargeLabel}
+      </p>
+      {!battery?.connected && (
+        <p className="card-hint">
+          {device === "phone" ? "Open VoltBuddy on Android and connect to this laptop." : "Waiting for the Windows battery monitor."}
+        </p>
+      )}
+      {battery?.connected && !known && device === "laptop" && (
+        <p className="card-hint">Windows is connected, but this computer has no battery sensor.</p>
+      )}
+    </article>
+  );
+}
+
+export default function App() {
+  const [status, setStatus] = useState(emptyStatus);
+  const [backendOnline, setBackendOnline] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [pluggyExpression, setPluggyExpression] = useState("idle");
+  const [heardCommand, setHeardCommand] = useState("");
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [pairingToken, setPairingToken] = useState("");
+  const [settingsDraft, setSettingsDraft] = useState(emptyStatus.pluggy.settings);
+  const [settingsMessage, setSettingsMessage] = useState("");
+  const lastAnnouncedAlert = useRef("");
+  const settingsDirty = useRef(false);
+
+  const pluggy = status.pluggy || emptyStatus.pluggy;
+  const alerts = pluggy.alerts || [];
+  const settings = pluggy.settings || settingsDraft;
+  const activeAlert = alerts.find((alert) => alert.status === "active")
+    || alerts.find((alert) => alert.status === "reminding")
+    || alerts.find((alert) => alert.status === "snoozed");
+
+  const runAlertAction = async (action, alert = activeAlert) => {
+    if (!alert) return;
+    try {
+      const response = await fetch(`${apiBase}/api/pluggy/action`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${pairingToken}`,
+        },
+        body: JSON.stringify({ alert_id: alert.id, action }),
+      });
+      if (!response.ok) throw new Error("Could not update Pluggy's reminder.");
+      const result = await response.json();
+      setStatus((current) => ({ ...current, pluggy: result }));
+    } catch (error) {
+      setSettingsMessage(error.message);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    let socket;
+    let retryTimer;
+
+    const connect = async () => {
+      if (!active) return;
+      try {
+        let token = pairingToken;
+        if (!token) {
+          const tokenResponse = await fetch(`${apiBase}/api/pairing-token`);
+          if (!tokenResponse.ok) throw new Error("Open Pluggy's dashboard on the laptop to pair it.");
+          token = (await tokenResponse.json()).token;
+        }
+        if (!active) return;
+        setPairingToken(token);
+        const response = await fetch(`${apiBase}/api/status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) throw new Error(`Backend returned ${response.status}`);
+        const data = await response.json();
+        if (!active) return;
+        setStatus(data);
+        if (!settingsDirty.current) {
+          setSettingsDraft(data.pluggy?.settings || emptyStatus.pluggy.settings);
+        }
+        setLastUpdated(new Date(data.updated_at));
+        setBackendOnline(true);
+        socket = new WebSocket(`${socketBase}/ws/dashboard`, ["voltbuddy-v1", `token.${token}`]);
+        socket.onopen = () => setBackendOnline(true);
+        socket.onmessage = ({ data: frame }) => {
+          try {
+            const next = JSON.parse(frame);
+            if (!active) return;
+            setStatus(next);
+            if (!settingsDirty.current) {
+              setSettingsDraft(next.pluggy?.settings || emptyStatus.pluggy.settings);
+            }
+            setLastUpdated(new Date(next.updated_at));
+            setBackendOnline(true);
+          } catch {
+            // Ignore malformed frames and retain the last known dashboard state.
+          }
+        };
+        socket.onclose = () => {
+          if (!active) return;
+          setBackendOnline(false);
+          retryTimer = window.setTimeout(connect, 2000);
+        };
+        socket.onerror = () => socket.close();
+      } catch {
+        if (!active) return;
+        setBackendOnline(false);
+        retryTimer = window.setTimeout(connect, 2000);
+      }
+    };
+
+    connect();
+    return () => {
+      active = false;
+      window.clearTimeout(retryTimer);
+      socket?.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    const supported = typeof window !== "undefined" && "speechSynthesis" in window;
+    setSpeechSupported(supported);
+    if (!activeAlert) {
+      setPluggyExpression("idle");
+      return;
+    }
+    if (activeAlert.status === "snoozed") {
+      setPluggyExpression("sleeping");
+    } else {
+      setPluggyExpression(activeAlert.expression || "concerned");
+    }
+    const eventKey = `${activeAlert.id}:${activeAlert.status}:${activeAlert.updated_at}`;
+    if (
+      supported &&
+      settings.sound_enabled &&
+      settings.intensity !== "quiet" &&
+      activeAlert.status !== "snoozed" &&
+      lastAnnouncedAlert.current !== eventKey
+    ) {
+      lastAnnouncedAlert.current = eventKey;
+      const phrase = settings.intensity === "playful" ? `Hey! ${activeAlert.message}` : activeAlert.message;
+      const utterance = new SpeechSynthesisUtterance(phrase);
+      utterance.rate = 0.96;
+      utterance.onstart = () => setPluggyExpression("speaking");
+      utterance.onend = () => setPluggyExpression(activeAlert.expression || "idle");
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    }
+    if (
+      settings.notifications_enabled &&
+      "Notification" in window &&
+      Notification.permission === "granted" &&
+      lastAnnouncedAlert.current !== `notification:${eventKey}`
+    ) {
+      lastAnnouncedAlert.current = `notification:${eventKey}`;
+      new Notification("Pluggy has a battery tip", {
+        body: activeAlert.message,
+        tag: eventKey,
+        silent: !settings.sound_enabled || settings.intensity === "quiet",
+      });
+    }
+  }, [
+    activeAlert?.id,
+    activeAlert?.status,
+    activeAlert?.message,
+    activeAlert?.expression,
+    settings.sound_enabled,
+    settings.notifications_enabled,
+    settings.intensity,
+  ]);
+
+  const saveThresholds = async (event) => {
+    event.preventDefault();
+    setSettingsMessage("");
+    try {
+      const response = await fetch(`${apiBase}/api/pluggy/settings`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${pairingToken}`,
+        },
+        body: JSON.stringify({
+          ...settingsDraft,
+          low_threshold: Number(settingsDraft.low_threshold),
+          full_threshold: Number(settingsDraft.full_threshold),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail?.[0]?.msg || result.detail || "Could not save thresholds.");
+      setStatus((current) => ({
+        ...current,
+        pluggy: { ...pluggy, settings: result },
+      }));
+      setSettingsDraft(result);
+      settingsDirty.current = false;
+      setSettingsMessage("Pluggy's shared settings saved.");
+    } catch (error) {
+      setSettingsMessage(String(error.message));
+    }
+  };
+
+  const updateSettingsDraft = (patch) => {
+    settingsDirty.current = true;
+    setSettingsDraft((current) => ({ ...current, ...patch }));
+  };
+
+  const speakMessage = (message) => {
+    if (!speechSupported || !settings.sound_enabled || settings.intensity === "quiet" || !message) return;
+    window.speechSynthesis.cancel();
+    setPluggyExpression("speaking");
+    const utterance = new SpeechSynthesisUtterance(message);
+    utterance.rate = 0.96;
+    utterance.onend = () => setPluggyExpression(activeAlert?.expression || "idle");
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const startSpeechCommand = () => {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      setHeardCommand("Voice input isn't available here. Use the buttons below.");
+      return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = navigator.language || "en-US";
+    recognition.onresult = (event) => {
+      const command = event.results[0][0].transcript.toLowerCase();
+      setHeardCommand(`Heard: “${command}”`);
+      if (command.includes("snooze")) runAlertAction("snooze");
+      else if (command.includes("dismiss")) runAlertAction("dismiss");
+      else if (command.includes("remind")) runAlertAction("remind");
+      else speakMessage("Try saying snooze, dismiss, or remind me.");
+    };
+    recognition.onerror = () => setHeardCommand("Didn't catch that. You can use the buttons instead.");
+    try {
+      recognition.start();
+    } catch {
+      setHeardCommand("Voice input isn't available here. Use the buttons below.");
+    }
+  };
+
+  return (
+    <main className="page-shell">
+      <header className="topbar">
+        <a className="brand" href="/" aria-label="VoltBuddy home">
+          <span className="brand-mark">V</span>
+          <span>volt<span className="brand-light">buddy</span></span>
+        </a>
+        <div className={`backend-pill ${backendOnline ? "online" : ""}`}>
+          <span className="status-dot" />
+          {backendOnline ? "Backend connected" : "Backend offline"}
+        </div>
+      </header>
+
+      <section className="intro">
+        <div className="eyebrow"><span /> YOUR DEVICES, IN SYNC</div>
+        <h1>A little more <em>in control.</em></h1>
+        <p>Your phone and laptop batteries, together in one place.</p>
+      </section>
+
+      {!backendOnline && (
+        <div className="offline-banner" role="status">
+          <span>Can't reach your Windows backend.</span>
+          <span>Start the backend and check that it is available at {apiBase}.</span>
+        </div>
+      )}
+
+      <section className="device-grid" aria-label="Device battery status">
+        <BatteryCard device="phone" label="Android phone" icon="▯" battery={status.android} />
+        <BatteryCard device="laptop" label="Windows laptop" icon="▱" battery={status.windows} />
+      </section>
+
+      <section className="pluggy-panel" aria-label="Pluggy battery companion">
+        <div className="pluggy-face-wrap">
+          <Pluggy expression={pluggyExpression} />
+          <span className="pluggy-name">Pluggy</span>
+        </div>
+        <div className="pluggy-content">
+          <div className="pluggy-kicker">YOUR LITTLE BATTERY PAL</div>
+          <h2>{activeAlert ? activeAlert.message : "I’ll keep an eye on things."}</h2>
+          <p>
+            {activeAlert?.status === "snoozed"
+              ? `Taking a tiny nap. I’ll check again at ${new Date(activeAlert.remind_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+              : activeAlert?.status === "reminding"
+                ? `A little nudge is set for ${new Date(activeAlert.remind_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+                : activeAlert
+                  ? "Here’s a gentle heads-up from Pluggy."
+                  : "Friendly reminders, only when your battery needs a hand."}
+          </p>
+          {activeAlert && (
+            <div className="pluggy-actions">
+              <button onClick={() => runAlertAction("snooze")} disabled={!backendOnline}>Snooze · 2 min</button>
+              <button onClick={() => runAlertAction("dismiss")} disabled={!backendOnline}>Dismiss</button>
+              <button className="remind-action" onClick={() => runAlertAction("remind")} disabled={!backendOnline}>Remind me</button>
+            </div>
+          )}
+          <div className="pluggy-voice">
+            {speechSupported && <button className="voice-button" onClick={() => speakMessage(activeAlert?.message || "Hey, I'm Pluggy. Your batteries are looking good.")}>Hear Pluggy</button>}
+            <button className="voice-button" onClick={startSpeechCommand}>Talk to Pluggy</button>
+            {heardCommand && <span role="status">{heardCommand}</span>}
+          </div>
+        </div>
+      </section>
+
+      <form className="threshold-form" onSubmit={saveThresholds}>
+        <div>
+          <strong>Pluggy preferences</strong>
+          <span>Shared across your connected devices.</span>
+        </div>
+        <label>Low battery
+          <span><input aria-label="Low battery threshold" type="number" min="1" max="99" value={settingsDraft.low_threshold} onChange={(event) => updateSettingsDraft({ low_threshold: event.target.value })} />%</span>
+        </label>
+        <label>Fully charged
+          <span><input aria-label="Fully charged threshold" type="number" min="50" max="100" value={settingsDraft.full_threshold} onChange={(event) => updateSettingsDraft({ full_threshold: event.target.value })} />%</span>
+        </label>
+        <label className="preference-toggle">
+          <input type="checkbox" checked={settingsDraft.notifications_enabled} onChange={(event) => updateSettingsDraft({ notifications_enabled: event.target.checked })} />
+          Notifications
+        </label>
+        <label className="preference-toggle">
+          <input type="checkbox" checked={settingsDraft.sound_enabled} onChange={(event) => updateSettingsDraft({ sound_enabled: event.target.checked })} />
+          Sound & voice
+        </label>
+        <label>Interaction
+          <select aria-label="Pluggy interaction intensity" value={settingsDraft.intensity} onChange={(event) => updateSettingsDraft({ intensity: event.target.value })}>
+            <option value="quiet">Quiet</option>
+            <option value="balanced">Balanced</option>
+            <option value="playful">Playful</option>
+          </select>
+        </label>
+        {settingsDraft.notifications_enabled && "Notification" in window && Notification.permission !== "granted" && (
+          <button type="button" className="notification-enable" onClick={async () => {
+            try {
+              const permission = await Notification.requestPermission();
+              setSettingsMessage(permission === "granted" ? "Desktop notifications enabled." : "Browser notifications weren't enabled.");
+            } catch {
+              setSettingsMessage("Browser notifications could not be enabled here.");
+            }
+          }}>Enable desktop notifications</button>
+        )}
+        <button type="submit" disabled={!backendOnline}>Save</button>
+        {settingsMessage && <span className="settings-message" role="status">{settingsMessage}</span>}
+      </form>
+
+      <footer>
+        <span>Local network only <i>·</i> Your data stays with you</span>
+        <span>{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Waiting for first update"}</span>
+      </footer>
+    </main>
+  );
+}
