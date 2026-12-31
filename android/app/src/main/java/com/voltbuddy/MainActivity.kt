@@ -62,8 +62,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     private var speechFallbackRunnable: Runnable? = null
     private var applyingSyncedSettings = false
     private var settingsDirty = false
-    private var spinnerInitialized = false
-    private var programmaticSpinnerPosition: Int? = null
+    private var syncedIntensityPosition = 0
     private var notificationPermissionRequestedThisSession = false
     private var textToSpeech: TextToSpeech? = null
 
@@ -497,16 +496,9 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             setPadding(8.dp, 4.dp, 8.dp, 4.dp)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    if (!spinnerInitialized) {
-                        spinnerInitialized = true
-                        return
+                    if (position != syncedIntensityPosition) {
+                        settingsDirty = true
                     }
-                    if (programmaticSpinnerPosition == position) {
-                        programmaticSpinnerPosition = null
-                        return
-                    }
-                    programmaticSpinnerPosition = null
-                    if (!applyingSyncedSettings) settingsDirty = true
                 }
 
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -810,16 +802,10 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             }
             soundToggle.isChecked = settings.optBoolean("sound_enabled", true)
             val intensityPosition = listOf("quiet", "balanced", "playful").indexOf(intensity)
-            if (intensityPosition >= 0 &&
-                !intensityInput.hasFocus() &&
-                intensityInput.selectedItemPosition != intensityPosition
-            ) {
-                programmaticSpinnerPosition = intensityPosition
-                intensityInput.setSelection(intensityPosition)
-                intensityInput.post {
-                    if (programmaticSpinnerPosition == intensityPosition) {
-                        programmaticSpinnerPosition = null
-                    }
+            if (intensityPosition >= 0 && !intensityInput.hasFocus()) {
+                syncedIntensityPosition = intensityPosition
+                if (intensityInput.selectedItemPosition != intensityPosition) {
+                    intensityInput.setSelection(intensityPosition)
                 }
             }
             applyingSyncedSettings = false
@@ -1078,6 +1064,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                 response.use {
                     runOnUiThread {
                         if (it.isSuccessful) {
+                            syncedIntensityPosition = intensityInput.selectedItemPosition
                             settingsDirty = false
                             showSettingsMessage("Pluggy's shared settings saved.")
                         } else {
