@@ -225,6 +225,14 @@ class PluggyService:
                 ORDER BY created_at DESC
                 """
             ).fetchall()
+            history = connection.execute(
+                """
+                SELECT id, device, kind, status, percentage, remind_at, created_at, updated_at
+                FROM alerts
+                ORDER BY updated_at DESC
+                LIMIT 10
+                """
+            ).fetchall()
             fresh_devices = {
                 row["device"]
                 for row in connection.execute(
@@ -256,6 +264,13 @@ class PluggyService:
                     ),
                 }
                 for alert in alerts
+            ],
+            "history": [
+                {
+                    **dict(item),
+                    "message": self._message(item["device"], item["kind"], item["percentage"]),
+                }
+                for item in history
             ],
         }
 
@@ -306,11 +321,21 @@ class PluggyService:
         previous = connection.execute(
             "SELECT percentage, charging FROM readings WHERE device = ?", (device,)
         ).fetchone()
-        was_low = bool(previous and previous["percentage"] <= settings["low_threshold"])
-        was_full = bool(previous and previous["charging"] and previous["percentage"] >= settings["full_threshold"])
+        was_low = bool(
+            previous
+            and not previous["charging"]
+            and previous["percentage"] <= settings["low_threshold"]
+        )
+        was_full = bool(
+            previous
+            and previous["charging"]
+            and previous["percentage"] >= settings["full_threshold"]
+        )
+        low_applies = not charging and percentage <= settings["low_threshold"]
+        full_applies = charging and percentage >= settings["full_threshold"]
         for kind, applies, crossed in (
-            ("low", percentage <= settings["low_threshold"], percentage <= settings["low_threshold"] and not was_low),
-            ("full", charging and percentage >= settings["full_threshold"], charging and percentage >= settings["full_threshold"] and not was_full),
+            ("low", low_applies, low_applies and not was_low),
+            ("full", full_applies, full_applies and not was_full),
         ):
             existing = connection.execute(
                 """SELECT id, status, percentage FROM alerts
@@ -330,9 +355,11 @@ class PluggyService:
                 changed = True
             elif applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding"}:
                 if existing["percentage"] != percentage:
+                    # Keep updated_at unchanged so percentage fluctuations while already
+                    # below/above threshold do not re-trigger notifications or voice alerts.
                     connection.execute(
-                        "UPDATE alerts SET percentage = ?, updated_at = ? WHERE id = ?",
-                        (percentage, _iso(now), existing["id"]),
+                        "UPDATE alerts SET percentage = ? WHERE id = ?",
+                        (percentage, existing["id"]),
                     )
                     changed = True
             elif not applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding", "dismissed"}:
@@ -437,6 +464,7 @@ class PluggyService:
                     and (
                         (
                             alert["kind"] == "low"
+                            and not reading["charging"]
                             and reading["percentage"] <= settings["low_threshold"]
                         )
                         or (

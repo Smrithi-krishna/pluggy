@@ -29,7 +29,6 @@ class PluggyView(context: Context) : View(context) {
             bob = it.animatedValue as Float
             invalidate()
         }
-        start()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -41,8 +40,9 @@ class PluggyView(context: Context) : View(context) {
         canvas.translate((width - size) / 2f, (height - size) / 2f)
         canvas.scale(scale, scale)
         val dy = when (expression) {
-            "sleeping" -> 2f
+            "sleeping" -> 1f + bob * 2f
             "concerned" -> (bob - .5f) * 2f
+            "speaking" -> -sin(bob * Math.PI * 2).toFloat() * 1.5f
             else -> -sin(bob * Math.PI * 2).toFloat() * 3f
         }
 
@@ -128,7 +128,7 @@ class PluggyView(context: Context) : View(context) {
     private fun drawFace(canvas: Canvas) {
         paint.style = Paint.Style.FILL
         when (expression) {
-            "sleeping", "disconnected" -> {
+            "sleeping" -> {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = 3f
                 paint.color = 0xFFE6FFF6.toInt()
@@ -143,6 +143,14 @@ class PluggyView(context: Context) : View(context) {
                     canvas.drawText("z", 135f, 25f, paint)
                 }
             }
+            "disconnected" -> {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                paint.color = 0xFFE6FFF6.toInt()
+                canvas.drawArc(RectF(50f, 68f, 68f, 83f), 10f, 160f, false, paint)
+                canvas.drawArc(RectF(92f, 68f, 110f, 83f), 10f, 160f, false, paint)
+                canvas.drawLine(73f, 98f, 87f, 98f, paint)
+            }
             "happy" -> {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = 3f
@@ -152,6 +160,35 @@ class PluggyView(context: Context) : View(context) {
                 paint.style = Paint.Style.FILL
                 paint.color = 0xFFFF766D.toInt()
                 canvas.drawOval(RectF(70f, 89f, 90f, 105f), paint)
+            }
+            "concerned" -> {
+                paint.style = Paint.Style.FILL
+                paint.color = 0xFFFFFFFF.toInt()
+                canvas.drawOval(RectF(50f, 62f, 67f, 84f), paint)
+                canvas.drawOval(RectF(93f, 62f, 110f, 84f), paint)
+                paint.color = 0xFF5BDBC0.toInt()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                canvas.drawCircle(59f, 76f, 5f, paint)
+                canvas.drawCircle(101f, 76f, 5f, paint)
+                paint.color = 0xFFE6FFF6.toInt()
+                canvas.drawLine(50f, 55f, 66f, 51f, paint)
+                canvas.drawLine(94f, 51f, 110f, 55f, paint)
+                canvas.drawArc(RectF(73f, 94f, 87f, 104f), 200f, 140f, false, paint)
+            }
+            "speaking" -> {
+                paint.style = Paint.Style.FILL
+                paint.color = 0xFFFFFFFF.toInt()
+                canvas.drawOval(RectF(50f, 60f, 68f, 86f), paint)
+                canvas.drawOval(RectF(92f, 60f, 110f, 86f), paint)
+                paint.color = 0xFF5BDBC0.toInt()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                canvas.drawCircle(61f, 75f, 6f, paint)
+                canvas.drawCircle(99f, 75f, 6f, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = 0xFFFF766D.toInt()
+                canvas.drawOval(RectF(72f, 91f, 88f, 106f), paint)
             }
             else -> {
                 paint.style = Paint.Style.FILL
@@ -172,5 +209,10 @@ class PluggyView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         animation.cancel()
         super.onDetachedFromWindow()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!animation.isStarted) animation.start()
     }
 }

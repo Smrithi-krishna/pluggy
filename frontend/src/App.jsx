@@ -32,14 +32,18 @@ function latestDeviceReadingAt(data) {
 // Phones send a heartbeat every 30 s; allow two missed heartbeats before showing a warning.
 const HEARTBEAT_STALE_MS = 90_000;
 
+function heartbeatFresh(battery, now) {
+  if (!battery?.connected || !battery?.seen_at) return false;
+  const seenAt = new Date(battery.seen_at);
+  return !Number.isNaN(seenAt.getTime()) && now - seenAt.getTime() <= HEARTBEAT_STALE_MS;
+}
+
 function BatteryCard({ device, label, battery, now }) {
   const percent = battery?.percentage;
   const known = typeof percent === "number";
   const readingAt = battery?.reading_at ? new Date(battery.reading_at) : null;
-  const seenAt = battery?.seen_at ? new Date(battery.seen_at) : null;
   const connected = Boolean(battery?.connected);
-  const connectionAge = seenAt ? Math.max(0, now - seenAt.getTime()) : Infinity;
-  const heartbeatStale = connected && connectionAge > HEARTBEAT_STALE_MS;
+  const heartbeatStale = connected && !heartbeatFresh(battery, now);
   // Only a live, recently seen connection counts as current; otherwise the card shows the last reading.
   const stale = known && (!connected || heartbeatStale);
   const charging = battery?.charging;
@@ -102,6 +106,7 @@ export default function App() {
   const [settingsMessage, setSettingsMessage] = useState("");
   const lastAnnouncedAlert = useRef("");
   const lastNotifiedAlert = useRef("");
+  const speaking = useRef(false);
   const settingsDirty = useRef(false);
 
   useEffect(() => {
@@ -206,15 +211,21 @@ export default function App() {
     if (!activeAlert) {
       const android = status.android || {};
       const windows = status.windows || {};
-      const connected = android.connected || windows.connected;
-      const charging = android.charging || windows.charging;
-      setPluggyExpression(!connected ? "disconnected" : charging ? "charging" : "idle");
+      const androidLive = heartbeatFresh(android, now);
+      const windowsLive = heartbeatFresh(windows, now);
+      const charging = (androidLive && android.charging === true) ||
+        (windowsLive && windows.charging === true);
+      if (!speaking.current) {
+        setPluggyExpression(!(androidLive || windowsLive) ? "disconnected" : charging ? "charging" : "idle");
+      }
       return;
     }
-    if (activeAlert.status === "snoozed") {
-      setPluggyExpression("sleeping");
-    } else {
-      setPluggyExpression(activeAlert.expression || "concerned");
+    if (!speaking.current) {
+      if (activeAlert.status === "snoozed") {
+        setPluggyExpression("sleeping");
+      } else {
+        setPluggyExpression(activeAlert.expression || "concerned");
+      }
     }
     const eventKey = `${activeAlert.id}:${activeAlert.status}:${activeAlert.updated_at}`;
     if (
@@ -228,8 +239,13 @@ export default function App() {
       const phrase = settings.intensity === "playful" ? `Hey! ${activeAlert.message}` : activeAlert.message;
       const utterance = new SpeechSynthesisUtterance(phrase);
       utterance.rate = 0.96;
+      speaking.current = true;
       utterance.onstart = () => setPluggyExpression("speaking");
-      utterance.onend = () => setPluggyExpression(activeAlert.expression || "idle");
+      utterance.onend = () => {
+        speaking.current = false;
+        setPluggyExpression(activeAlert.expression || "idle");
+      };
+      utterance.onerror = utterance.onend;
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     }
@@ -258,6 +274,9 @@ export default function App() {
     status.android?.charging,
     status.windows?.connected,
     status.windows?.charging,
+    status.android?.seen_at,
+    status.windows?.seen_at,
+    now,
   ]);
 
   const saveThresholds = async (event) => {
@@ -298,10 +317,15 @@ export default function App() {
   const speakMessage = (message) => {
     if (!speechSupported || !settings.sound_enabled || settings.intensity === "quiet" || !message) return;
     window.speechSynthesis.cancel();
+    speaking.current = true;
     setPluggyExpression("speaking");
     const utterance = new SpeechSynthesisUtterance(message);
     utterance.rate = 0.96;
-    utterance.onend = () => setPluggyExpression(activeAlert?.expression || "idle");
+    utterance.onend = () => {
+      speaking.current = false;
+      setPluggyExpression(activeAlert?.expression || "idle");
+    };
+    utterance.onerror = utterance.onend;
     window.speechSynthesis.speak(utterance);
   };
 

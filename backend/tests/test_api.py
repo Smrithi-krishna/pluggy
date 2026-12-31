@@ -722,3 +722,100 @@ def test_heartbeat_after_restart_updates_persistent_and_in_memory_state(tmp_path
     assert percentage == 18
     assert state.android.connected is True
     assert state.android.seen_at is not None
+
+
+def test_charging_suppresses_low_battery_alert_and_due_reminders(tmp_path) -> None:
+    store = PluggyService(tmp_path / "charging-suppresses.sqlite3")
+    store.record_battery("windows", 18, False)
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    alert_id = alerts[0]["id"]
+
+    # Snooze then plug in charger -> alert resolves and due reminder does not reactivate it.
+    store.act(alert_id, "snooze")
+    store.record_battery("windows", 18, True)
+    assert store.snapshot()["alerts"] == []
+    make_reminder_due(store, alert_id)
+    assert store.remind_due() is False
+    assert store.snapshot()["alerts"] == []
+
+    # Even if a snoozed/reminding row existed when charging started, remind_due resolves it.
+    store.record_battery("windows", 18, False)
+    new_alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(new_alert_id, "remind")
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE readings SET charging = 1 WHERE device = 'windows'")
+    make_reminder_due(store, new_alert_id)
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"] == []
+
+
+def test_unplugging_below_threshold_resumes_low_battery_alert_even_after_dismissal(tmp_path) -> None:
+    store = PluggyService(tmp_path / "unplug-resume.sqlite3")
+    store.record_battery("windows", 18, False)
+    first_id = store.snapshot()["alerts"][0]["id"]
+    store.act(first_id, "dismiss")
+    assert store.snapshot()["alerts"] == []
+
+    # Plugging in resolves the dismissed episode; unplugging while still low creates a fresh alert.
+    store.record_battery("windows", 18, True)
+    assert store.snapshot()["alerts"] == []
+    store.record_battery("windows", 18, False)
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    assert alerts[0]["id"] != first_id
+    assert alerts[0]["status"] == "active"
+
+
+def test_laptop_charging_does_not_suppress_phone_low_battery_alert(tmp_path) -> None:
+    store = PluggyService(tmp_path / "independent-devices.sqlite3")
+    store.record_battery("windows", 15, True)
+    store.record_battery("android", 15, False)
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    assert alerts[0]["device"] == "android"
+    assert alerts[0]["kind"] == "low"
+
+
+def test_threshold_21_at_20_percent_and_fluctuation_does_not_duplicate_or_bump_updated_at(tmp_path) -> None:
+    store = PluggyService(tmp_path / "threshold-21.sqlite3")
+    store.update_settings(19, 100)
+    store.record_battery("windows", 20, False)
+    assert store.snapshot()["alerts"] == []
+
+    store.update_settings(21, 100)
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    alert_id = alerts[0]["id"]
+    original_updated_at = alerts[0]["updated_at"]
+
+    # Fluctuating to 21% or 19% while still <= 21% updates percentage without creating a new alert or bumping updated_at.
+    store.record_battery("windows", 21, False)
+    store.record_battery("windows", 19, False)
+    alerts_after = store.snapshot()["alerts"]
+    assert len(alerts_after) == 1
+    assert alerts_after[0]["id"] == alert_id
+    assert alerts_after[0]["percentage"] == 19
+    assert alerts_after[0]["updated_at"] == original_updated_at
+
+
+def test_threshold_19_at_20_percent_then_drop_to_19_triggers_once(tmp_path) -> None:
+    store = PluggyService(tmp_path / "threshold-19.sqlite3")
+    store.record_battery("windows", 20, False)
+    store.update_settings(19, 100)
+    assert store.snapshot()["alerts"] == []
+
+    store.record_battery("windows", 19, False)
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    assert alerts[0]["percentage"] == 19
+
+
+def test_threshold_change_ignores_charging_and_disconnected_devices(tmp_path) -> None:
+    store = PluggyService(tmp_path / "threshold-charging-disconnected.sqlite3")
+    store.record_battery("windows", 18, True)
+    store.record_battery("android", 22, False)
+    store.mark_disconnected("android")
+
+    store.update_settings(25, 100)
+    assert store.snapshot()["alerts"] == []
