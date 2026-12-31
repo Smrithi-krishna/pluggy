@@ -37,10 +37,17 @@ class BatteryState:
         await self.broadcast()
 
     async def touch_android(self) -> None:
-        """Heartbeat: refresh connection freshness only. No reading, alert, or broadcast."""
+        """Heartbeat: refresh connection freshness in memory and in the store.
+
+        Broadcasts only when resuming a stale connection changed an alert.
+        """
         async with self._lock:
-            self.android = self.android.model_copy(update={"seen_at": utc_now()})
-            self.pluggy.touch_connection("android")
+            self.android = self.android.model_copy(
+                update={"connected": True, "seen_at": utc_now()}
+            )
+            alerts_changed = self.pluggy.touch_connection("android")
+        if alerts_changed:
+            await self.broadcast()
 
     async def update_android(self, percentage: int, charging: bool) -> None:
         async with self._lock:
@@ -72,6 +79,9 @@ class BatteryState:
                 self.pluggy.record_battery("windows", percentage, charging)
             elif not connected:
                 self.pluggy.mark_disconnected("windows")
+            else:
+                # Connected but without a full reading: still proof of life for freshness.
+                self.pluggy.touch_connection("windows")
         await self.broadcast()
 
     async def broadcast(self) -> None:
