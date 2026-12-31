@@ -1,6 +1,6 @@
 import asyncio
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -38,6 +38,27 @@ def websocket_headers() -> dict[str, str]:
 
 def dashboard_protocols() -> list[str]:
     return ["voltbuddy-v1", f"token.{main.security.token}"]
+
+
+def _set_device_timestamp(service: PluggyService, column: str, minutes: int) -> None:
+    old = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+    with sqlite3.connect(service.database_path) as connection:
+        connection.execute(f"UPDATE readings SET {column} = ? WHERE device = 'android'", (old,))
+
+
+def age_reading_at(service: PluggyService, device: str, minutes: int) -> None:
+    _set_device_timestamp(service, "reading_at", minutes)
+
+
+def age_seen_at(service: PluggyService, device: str, minutes: int) -> None:
+    _set_device_timestamp(service, "seen_at", minutes)
+
+
+def make_reminder_due(service: PluggyService, alert_id: str) -> None:
+    with sqlite3.connect(service.database_path) as connection:
+        connection.execute(
+            "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert_id,)
+        )
 
 
 def test_health_and_status_endpoint() -> None:
@@ -400,14 +421,22 @@ def test_fully_charged_alert_requires_charging_state(tmp_path) -> None:
     assert alert["expression"] == "happy"
 
 
-def test_lowering_threshold_evaluates_existing_reading_immediately(tmp_path) -> None:
+def test_threshold_change_uses_last_known_reading_of_connected_idle_phone(tmp_path) -> None:
     store = PluggyService(tmp_path / "threshold-change.sqlite3")
     store.record_battery("android", 30, False)
-    with sqlite3.connect(store.database_path) as connection:
-        connection.execute(
-            "UPDATE readings SET reading_at = '2000-01-01T00:00:00+00:00' WHERE device = 'android'"
-        )
+    age_reading_at(store, "android", minutes=20)
+    store.touch_connection("android")  # heartbeat keeps the connection fresh
     assert store.snapshot()["alerts"] == []
+    store.update_settings(35, 100)
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "low"
+
+
+def test_threshold_change_does_not_use_expired_connection(tmp_path) -> None:
+    store = PluggyService(tmp_path / "expired-threshold.sqlite3")
+    store.record_battery("android", 30, False)
+    age_seen_at(store, "android", minutes=20)
     store.update_settings(35, 100)
     assert store.snapshot()["alerts"] == []
     with sqlite3.connect(store.database_path) as connection:
@@ -438,15 +467,97 @@ def test_disconnected_reading_cannot_reactivate_due_reminder(tmp_path) -> None:
     assert store.snapshot()["alerts"] == []
 
 
-def test_idle_phone_rechecks_old_reading_when_snoozed_reminder_is_due(tmp_path) -> None:
+def test_idle_phone_with_unchanged_battery_still_triggers_due_reminder(tmp_path) -> None:
     store = PluggyService(tmp_path / "idle-phone-reminder.sqlite3")
     store.record_battery("android", 18, False)
     alert_id = store.snapshot()["alerts"][0]["id"]
     store.act(alert_id, "snooze")
-    with sqlite3.connect(store.database_path) as connection:
-        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert_id,))
+    age_reading_at(store, "android", minutes=20)  # battery unchanged for 20 minutes
+    store.touch_connection("android")             # heartbeats keep the connection live
+    make_reminder_due(store, alert_id)
     assert store.remind_due() is True
     assert store.snapshot()["alerts"][0]["status"] == "active"
+
+
+def test_heartbeat_refreshes_connection_without_changing_reading_or_alerts(tmp_path) -> None:
+    store = PluggyService(tmp_path / "heartbeat.sqlite3")
+    store.record_battery("android", 18, False)
+    alert = store.snapshot()["alerts"][0]
+    old_reading_at = "2000-01-01T00:00:00+00:00"
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE readings SET reading_at = ?, seen_at = ?", (old_reading_at, old_reading_at))
+        connection.execute("UPDATE alerts SET updated_at = '2000-01-01T00:00:00+00:00'")
+    store.touch_connection("android")
+    with sqlite3.connect(store.database_path) as connection:
+        reading_at, seen_at, percentage = connection.execute(
+            "SELECT reading_at, seen_at, percentage FROM readings WHERE device = 'android'"
+        ).fetchone()
+        alert_updated = connection.execute("SELECT updated_at FROM alerts").fetchone()[0]
+        alert_count = connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
+    assert reading_at == old_reading_at
+    assert percentage == 18
+    assert seen_at != old_reading_at
+    assert alert_updated == "2000-01-01T00:00:00+00:00"
+    assert alert_count == 1
+    assert store.snapshot()["alerts"][0]["id"] == alert["id"]
+
+
+def test_heartbeat_without_battery_reading_creates_no_reading(tmp_path) -> None:
+    store = PluggyService(tmp_path / "heartbeat-empty.sqlite3")
+    store.touch_connection("android")
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 0
+    assert store.snapshot()["alerts"] == []
+
+
+def test_missing_heartbeats_expire_connection_for_reminders(tmp_path) -> None:
+    store = PluggyService(tmp_path / "expired-heartbeat.sqlite3")
+    store.record_battery("android", 18, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(alert_id, "snooze")
+    age_seen_at(store, "android", minutes=16)
+    make_reminder_due(store, alert_id)
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"] == []
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT connected FROM readings").fetchone()[0] == 0
+
+
+def test_heartbeat_after_restart_restores_connection(tmp_path) -> None:
+    database = tmp_path / "restart-heartbeat.sqlite3"
+    original = PluggyService(database)
+    original.record_battery("android", 18, False)
+    alert_id = original.snapshot()["alerts"][0]["id"]
+    original.act(alert_id, "snooze")
+    restarted = PluggyService(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT connected FROM readings").fetchone()[0] == 0
+    restarted.touch_connection("android")
+    make_reminder_due(restarted, alert_id)
+    assert restarted.remind_due() is True
+    assert restarted.snapshot()["alerts"][0]["status"] == "active"
+
+
+def test_websocket_heartbeat_is_processed_without_reading_or_ack(tmp_path) -> None:
+    with backend_client() as client:
+        with client.websocket_connect("/ws/android", headers=websocket_headers()) as android:
+            android.send_json({"percentage": 18, "charging": False})
+            assert android.receive_json() == {"type": "ack", "received": True}
+            assert android.receive_json()["type"] == "sync"  # broadcast from the battery update
+            with sqlite3.connect(main.pluggy.database_path) as connection:
+                before = connection.execute("SELECT reading_at FROM readings WHERE device = 'android'").fetchone()[0]
+                connection.execute("UPDATE readings SET seen_at = '2000-01-01T00:00:00+00:00'")
+            android.send_json({"type": "heartbeat"})
+            # The loop handles messages in order, so the next error response proves the heartbeat was processed.
+            android.send_json({"percentage": 101, "charging": False})
+            assert android.receive_json()["type"] == "error"
+            with sqlite3.connect(main.pluggy.database_path) as connection:
+                after_reading_at, seen_at = connection.execute(
+                    "SELECT reading_at, seen_at FROM readings WHERE device = 'android'"
+                ).fetchone()
+    assert after_reading_at == before
+    assert seen_at != "2000-01-01T00:00:00+00:00"
+    assert main.state.android.seen_at is not None
 
 
 def test_backend_restart_marks_previous_readings_disconnected(tmp_path) -> None:
@@ -463,14 +574,15 @@ def test_backend_restart_marks_previous_readings_disconnected(tmp_path) -> None:
     assert restarted.snapshot()["alerts"] == []
 
 
-def test_expired_reading_cannot_trigger_reminder_even_if_connection_flag_survives(tmp_path) -> None:
+def test_expired_connection_cannot_trigger_reminder_even_if_connection_flag_survives(tmp_path) -> None:
     store = PluggyService(tmp_path / "expired-reminder.sqlite3")
     store.record_battery("android", 18, False)
     alert_id = store.snapshot()["alerts"][0]["id"]
     store.act(alert_id, "snooze")
+    age_seen_at(store, "android", minutes=20)
     with sqlite3.connect(store.database_path) as connection:
-        connection.execute("UPDATE readings SET reading_at = '2000-01-01T00:00:00+00:00', connected = 1")
-        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert_id,))
+        connection.execute("UPDATE readings SET connected = 1")
+    make_reminder_due(store, alert_id)
     assert store.remind_due() is True
     assert store.snapshot()["alerts"] == []
 
@@ -494,3 +606,119 @@ def test_idle_and_explicit_disconnect_are_distinct_for_reminders(tmp_path) -> No
         connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (disconnected_alert,))
     assert disconnected.remind_due() is True
     assert disconnected.snapshot()["alerts"] == []
+
+
+def test_silent_phone_for_five_minutes_does_not_reactivate_due_reminder(tmp_path) -> None:
+    store = PluggyService(tmp_path / "silent-reminder.sqlite3")
+    store.record_battery("android", 18, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(alert_id, "snooze")
+    age_seen_at(store, "android", minutes=5)
+    make_reminder_due(store, alert_id)
+    assert store.remind_due() is False
+    alert = store.snapshot()["alerts"][0]
+    assert alert["status"] == "snoozed"
+    assert alert["reminder_due"] is False
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT connected FROM readings").fetchone()[0] == 1
+
+
+def test_silent_phone_for_five_minutes_creates_no_alert_on_threshold_increase(tmp_path) -> None:
+    store = PluggyService(tmp_path / "silent-threshold.sqlite3")
+    store.record_battery("android", 30, False)
+    age_seen_at(store, "android", minutes=5)
+    store.update_settings(35, 100)
+    assert store.snapshot()["alerts"] == []
+
+
+def test_silent_phone_for_ten_minutes_creates_no_false_alert(tmp_path) -> None:
+    store = PluggyService(tmp_path / "silent-ten.sqlite3")
+    store.record_battery("android", 30, False)
+    age_seen_at(store, "android", minutes=10)
+    store.update_settings(35, 100)
+    assert store.snapshot()["alerts"] == []
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT connected FROM readings").fetchone()[0] == 1
+
+
+def test_fresh_heartbeat_after_silence_evaluates_stored_reading_again(tmp_path) -> None:
+    store = PluggyService(tmp_path / "resume-evaluates.sqlite3")
+    store.record_battery("android", 30, False)
+    age_seen_at(store, "android", minutes=5)
+    store.update_settings(35, 100)
+    assert store.snapshot()["alerts"] == []
+    assert store.touch_connection("android") is True
+    alerts = store.snapshot()["alerts"]
+    assert len(alerts) == 1
+    assert alerts[0]["kind"] == "low"
+    assert alerts[0]["status"] == "active"
+
+
+def test_silence_preserves_existing_alert_state(tmp_path) -> None:
+    store = PluggyService(tmp_path / "silence-preserves.sqlite3")
+    store.record_battery("android", 18, False)
+    alert = store.snapshot()["alerts"][0]
+    age_seen_at(store, "android", minutes=5)
+    # A threshold drop would normally resolve this alert from the stale 18% reading.
+    store.update_settings(10, 100)
+    preserved = store.snapshot()["alerts"]
+    assert len(preserved) == 1
+    assert preserved[0]["id"] == alert["id"]
+    assert preserved[0]["status"] == "active"
+    # Once a heartbeat resumes, the stored reading is evaluated and the alert resolves.
+    assert store.touch_connection("android") is True
+    assert store.snapshot()["alerts"] == []
+
+
+def test_heartbeat_after_silence_preserves_snoozed_alert_until_reminder_is_due(tmp_path) -> None:
+    store = PluggyService(tmp_path / "silence-snooze.sqlite3")
+    store.record_battery("android", 18, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(alert_id, "snooze")
+    age_seen_at(store, "android", minutes=5)
+    make_reminder_due(store, alert_id)
+    assert store.remind_due() is False
+    store.touch_connection("android")
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"][0]["status"] == "active"
+
+
+def test_windows_poll_without_charging_state_keeps_connection_fresh(tmp_path) -> None:
+    database = tmp_path / "windows-poll.sqlite3"
+    store = PluggyService(database)
+    store.record_battery("windows", 18, False)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE readings SET seen_at = ? WHERE device = 'windows'",
+            ((datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),),
+        )
+    state = BatteryState(store)
+    asyncio.run(state.update_windows(True, 18, None))  # percentage known, plug state unknown
+    with sqlite3.connect(database) as connection:
+        connected, seen_at, percentage = connection.execute(
+            "SELECT connected, seen_at, percentage FROM readings WHERE device = 'windows'"
+        ).fetchone()
+    assert connected == 1
+    assert datetime.fromisoformat(seen_at) > datetime.now(timezone.utc) - timedelta(seconds=30)
+    assert percentage == 18
+
+
+def test_heartbeat_after_restart_updates_persistent_and_in_memory_state(tmp_path) -> None:
+    database = tmp_path / "restart-state.sqlite3"
+    original = PluggyService(database)
+    original.record_battery("android", 18, False)
+    restarted = PluggyService(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT connected FROM readings").fetchone()[0] == 0
+        before_seen = connection.execute("SELECT seen_at FROM readings").fetchone()[0]
+    state = BatteryState(restarted)
+    asyncio.run(state.touch_android())
+    with sqlite3.connect(database) as connection:
+        connected, after_seen, percentage = connection.execute(
+            "SELECT connected, seen_at, percentage FROM readings"
+        ).fetchone()
+    assert connected == 1
+    assert after_seen >= before_seen
+    assert percentage == 18
+    assert state.android.connected is True
+    assert state.android.seen_at is not None

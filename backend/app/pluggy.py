@@ -15,7 +15,12 @@ DEFAULT_SETTINGS = {
     "intensity": "balanced",
 }
 SNOOZE_SECONDS = 120
-MAX_READING_AGE_SECONDS = 15 * 60
+# Connection freshness is driven by heartbeats (every 30 s) and battery messages.
+# This limit is a safeguard for sockets that die without a close frame.
+MAX_CONNECTION_SILENCE_SECONDS = 15 * 60
+# Alerts and reminders are evaluated only while a device has been heard from this recently.
+# Matches the dashboard's HEARTBEAT_STALE_MS (90 s, i.e. three missed 30 s heartbeats).
+ALERT_FRESHNESS_SECONDS = 90
 INTENSITIES = {"quiet", "balanced", "playful"}
 
 
@@ -68,6 +73,7 @@ class PluggyService:
                     charging INTEGER NOT NULL,
                     updated_at TEXT NOT NULL,
                     reading_at TEXT NOT NULL,
+                    seen_at TEXT,
                     connected INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS alerts (
@@ -90,6 +96,9 @@ class PluggyService:
                 connection.execute("UPDATE readings SET reading_at = updated_at WHERE reading_at IS NULL")
             if "connected" not in reading_columns:
                 connection.execute("ALTER TABLE readings ADD COLUMN connected INTEGER NOT NULL DEFAULT 1")
+            if "seen_at" not in reading_columns:
+                connection.execute("ALTER TABLE readings ADD COLUMN seen_at TEXT")
+            connection.execute("UPDATE readings SET seen_at = reading_at WHERE seen_at IS NULL")
             setting_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(settings)")
             }
@@ -162,10 +171,13 @@ class PluggyService:
 
     def _evaluate_stored_readings(self, connection: sqlite3.Connection, now: datetime) -> None:
         for reading in connection.execute(
-            "SELECT device, percentage, charging, reading_at FROM readings WHERE connected = 1"
+            "SELECT device, percentage, charging, seen_at FROM readings WHERE connected = 1"
         ).fetchall():
-            if self._reading_expired(reading, now):
+            if self._connection_expired(reading, now):
                 connection.execute("UPDATE readings SET connected = 0 WHERE device = ?", (reading["device"],))
+                continue
+            if not self._alert_fresh(reading, now):
+                # Silent but not yet expired: the old reading must not drive alerts.
                 continue
             self._evaluate_alerts(
                 connection,
@@ -177,9 +189,24 @@ class PluggyService:
             )
 
     @staticmethod
-    def _reading_expired(reading: sqlite3.Row, now: datetime) -> bool:
-        reading_at = datetime.fromisoformat(reading["reading_at"])
-        return (now - reading_at).total_seconds() > MAX_READING_AGE_SECONDS
+    def _connection_expired(row: sqlite3.Row, now: datetime) -> bool:
+        """A device is expired when no heartbeat or battery message arrived recently.
+
+        The battery condition itself is not aged: an idle, healthy device keeps its
+        last known reading for as long as its connection is fresh.
+        """
+        seen_at = row["seen_at"]
+        if not seen_at:
+            return True
+        return (now - datetime.fromisoformat(seen_at)).total_seconds() > MAX_CONNECTION_SILENCE_SECONDS
+
+    @staticmethod
+    def _alert_fresh(row: sqlite3.Row, now: datetime) -> bool:
+        """True while the device was heard from within the alert freshness window."""
+        seen_at = row["seen_at"]
+        if not seen_at:
+            return False
+        return (now - datetime.fromisoformat(seen_at)).total_seconds() <= ALERT_FRESHNESS_SECONDS
 
     def snapshot(self) -> dict[str, Any]:
         now = _now()
@@ -198,6 +225,13 @@ class PluggyService:
                 ORDER BY created_at DESC
                 """
             ).fetchall()
+            fresh_devices = {
+                row["device"]
+                for row in connection.execute(
+                    "SELECT device, seen_at, connected FROM readings"
+                ).fetchall()
+                if row["connected"] and self._alert_fresh(row, now)
+            }
         settings_dict = dict(settings)
         settings_dict["notifications_enabled"] = bool(settings_dict["notifications_enabled"])
         settings_dict["sound_enabled"] = bool(settings_dict["sound_enabled"])
@@ -214,7 +248,11 @@ class PluggyService:
                     "created_at": alert["created_at"],
                     "reminder_due": bool(
                         alert["status"] == "active"
-                        or (alert["remind_at"] and datetime.fromisoformat(alert["remind_at"]) <= now)
+                        or (
+                            alert["remind_at"]
+                            and alert["device"] in fresh_devices
+                            and datetime.fromisoformat(alert["remind_at"]) <= now
+                        )
                     ),
                 }
                 for alert in alerts
@@ -237,16 +275,17 @@ class PluggyService:
             self._evaluate_alerts(connection, device, percentage, charging, now)
             connection.execute(
                 """
-                INSERT INTO readings (device, percentage, charging, updated_at, reading_at, connected)
-                VALUES (?, ?, ?, ?, ?, 1)
+                INSERT INTO readings (device, percentage, charging, updated_at, reading_at, seen_at, connected)
+                VALUES (?, ?, ?, ?, ?, ?, 1)
                 ON CONFLICT(device) DO UPDATE SET
                     percentage = excluded.percentage,
                     charging = excluded.charging,
                     updated_at = excluded.updated_at,
                     reading_at = excluded.reading_at,
+                    seen_at = excluded.seen_at,
                     connected = 1
                 """,
-                (device, percentage, int(charging), _iso(now), _iso(now)),
+                (device, percentage, int(charging), _iso(now), _iso(now), _iso(now)),
             )
             connection.commit()
 
@@ -258,7 +297,9 @@ class PluggyService:
         charging: bool,
         now: datetime,
         force_crossing: bool = False,
-    ) -> None:
+    ) -> bool:
+        """Create, refresh or resolve alerts for a reading. Returns True if any alert row changed."""
+        changed = False
         settings = connection.execute(
             "SELECT low_threshold, full_threshold FROM settings WHERE singleton = 1"
         ).fetchone()
@@ -286,23 +327,60 @@ class PluggyService:
                        VALUES (?, ?, ?, 'active', ?, NULL, ?, ?)""",
                     (str(uuid.uuid4()), device, kind, percentage, _iso(now), _iso(now)),
                 )
+                changed = True
             elif applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding"}:
                 if existing["percentage"] != percentage:
                     connection.execute(
                         "UPDATE alerts SET percentage = ?, updated_at = ? WHERE id = ?",
                         (percentage, _iso(now), existing["id"]),
                     )
+                    changed = True
             elif not applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding", "dismissed"}:
                 connection.execute(
                     "UPDATE alerts SET status = 'resolved', remind_at = NULL, updated_at = ? WHERE id = ?",
                     (_iso(now), existing["id"]),
                 )
+                changed = True
+        return changed
 
     def mark_disconnected(self, device: str) -> None:
         if device not in {"android", "windows"}:
             raise ValueError("Unknown battery device.")
         with self._connection() as connection:
             connection.execute("UPDATE readings SET connected = 0 WHERE device = ?", (device,))
+
+    def touch_connection(self, device: str) -> bool:
+        """Record a heartbeat from a live, authenticated connection.
+
+        This refreshes connection freshness and never changes the battery reading or
+        reading_at. When the device resumes after a stale or disconnected period, its
+        stored reading is evaluated again; that is the only way a heartbeat can touch
+        alerts. Returns True only if that re-evaluation changed an alert row.
+        """
+        if device not in {"android", "windows"}:
+            raise ValueError("Unknown battery device.")
+        now = _now()
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT percentage, charging, connected, seen_at FROM readings WHERE device = ?",
+                (device,),
+            ).fetchone()
+            resumed = row is not None and not (bool(row["connected"]) and self._alert_fresh(row, now))
+            connection.execute(
+                "UPDATE readings SET seen_at = ?, connected = 1 WHERE device = ?",
+                (_iso(now), device),
+            )
+            if not resumed:
+                return False
+            return self._evaluate_alerts(
+                connection,
+                device,
+                row["percentage"],
+                bool(row["charging"]),
+                now,
+                force_crossing=True,
+            )
+
     def act(self, alert_id: str, action: str) -> dict[str, Any]:
         if action not in {"snooze", "dismiss", "remind"}:
             raise ValueError("Action must be 'snooze', 'dismiss', or 'remind'.")
@@ -339,17 +417,20 @@ class PluggyService:
             ).fetchall()
             for alert in due_rows:
                 reading = connection.execute(
-                    "SELECT percentage, charging, connected, reading_at FROM readings WHERE device = ?",
+                    "SELECT percentage, charging, connected, seen_at FROM readings WHERE device = ?",
                     (alert["device"],),
                 ).fetchone()
                 settings = connection.execute(
                     "SELECT low_threshold, full_threshold FROM settings WHERE singleton = 1"
                 ).fetchone()
-                if reading and reading["connected"] and self._reading_expired(reading, now):
+                if reading and reading["connected"] and self._connection_expired(reading, now):
                     connection.execute(
                         "UPDATE readings SET connected = 0 WHERE device = ?", (alert["device"],)
                     )
                     reading = None
+                elif reading and reading["connected"] and not self._alert_fresh(reading, now):
+                    # Silent but not yet expired: leave the reminder untouched until a heartbeat resumes.
+                    continue
                 still_applies = bool(
                     reading
                     and reading["connected"]

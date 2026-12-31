@@ -29,12 +29,19 @@ function latestDeviceReadingAt(data) {
   return timestamps[0] || null;
 }
 
+// Phones send a heartbeat every 30 s; allow two missed heartbeats before showing a warning.
+const HEARTBEAT_STALE_MS = 90_000;
+
 function BatteryCard({ device, label, battery, now }) {
   const percent = battery?.percentage;
   const known = typeof percent === "number";
   const readingAt = battery?.reading_at ? new Date(battery.reading_at) : null;
-  const readingAge = readingAt ? Math.max(0, now - readingAt.getTime()) : 0;
-  const stale = known && (!battery?.connected || readingAge > 30_000);
+  const seenAt = battery?.seen_at ? new Date(battery.seen_at) : null;
+  const connected = Boolean(battery?.connected);
+  const connectionAge = seenAt ? Math.max(0, now - seenAt.getTime()) : Infinity;
+  const heartbeatStale = connected && connectionAge > HEARTBEAT_STALE_MS;
+  // Only a live, recently seen connection counts as current; otherwise the card shows the last reading.
+  const stale = known && (!connected || heartbeatStale);
   const charging = battery?.charging;
   const chargeLabel = charging === null || charging === undefined
     ? "Charging status unavailable"
@@ -46,8 +53,8 @@ function BatteryCard({ device, label, battery, now }) {
       <div className="card-top">
         <div className={`device-icon ${device}`} aria-hidden="true" />
         <div className="connection">
-          <span className={`status-dot ${battery?.connected ? "online" : ""}`} />
-          {battery?.connected ? "Connected" : "Disconnected"}
+          <span className={`status-dot ${connected && !heartbeatStale ? "online" : ""}`} />
+          {connected ? (heartbeatStale ? "No heartbeat" : "Connected") : "Disconnected"}
         </div>
       </div>
       <h2>{label}</h2>
@@ -65,14 +72,17 @@ function BatteryCard({ device, label, battery, now }) {
       {readingAt && known && (
         <p className="card-hint">Last reading {readingAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p>
       )}
-      {!battery?.connected && (
+      {!connected && (
         <p className="card-hint">
           {stale
             ? "Disconnected — showing the last reading received."
             : device === "phone" ? "Open VoltBuddy on Android and connect to this laptop." : "Waiting for the Windows battery monitor."}
         </p>
       )}
-      {battery?.connected && !known && device === "laptop" && (
+      {heartbeatStale && (
+        <p className="card-hint">No recent heartbeat — showing the last reading received.</p>
+      )}
+      {connected && !known && device === "laptop" && (
         <p className="card-hint">Windows is connected, but this computer has no battery sensor.</p>
       )}
     </article>

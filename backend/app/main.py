@@ -161,6 +161,9 @@ async def android_socket(websocket: WebSocket) -> None:
             try:
                 raw_message = await websocket.receive_text()
                 message = json.loads(raw_message)
+                if isinstance(message, dict) and message.get("type") == "heartbeat":
+                    await state.touch_android()
+                    continue
                 if isinstance(message, dict) and message.get("type") == "action":
                     action = PluggyAction.model_validate(message)
                     pluggy.act(action.alert_id, action.action)

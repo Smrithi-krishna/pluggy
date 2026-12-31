@@ -51,6 +51,13 @@ class MainActivity : Activity() {
     private var shouldReconnect = false
     @Volatile
     private var socketOpen = false
+    private val heartbeatHandler = Handler(Looper.getMainLooper())
+    private val heartbeatRunnable: Runnable = object : Runnable {
+        override fun run() {
+            sendHeartbeat()
+            if (socketOpen) heartbeatHandler.postDelayed(this, HEARTBEAT_INTERVAL_MS)
+        }
+    }
     private lateinit var addressInput: EditText
     private lateinit var connectionLabel: TextView
     private lateinit var batteryLabel: TextView
@@ -166,6 +173,7 @@ class MainActivity : Activity() {
                 shouldReconnect = false
                 socketOpen = false
                 reconnectHandler.removeCallbacksAndMessages(null)
+                stopHeartbeat()
                 socket?.close(1000, "Disconnected by user")
                 socket = null
                 updateConnectionLabel("Disconnected")
@@ -357,7 +365,10 @@ class MainActivity : Activity() {
                     return
                 }
                 socketOpen = true
-                runOnUiThread { updateConnectionLabel("Connected to laptop") }
+                runOnUiThread {
+                    updateConnectionLabel("Connected to laptop")
+                    startHeartbeat()
+                }
                 sendBatteryUpdate()
             }
 
@@ -377,6 +388,7 @@ class MainActivity : Activity() {
                 if (socket !== webSocket) return
                 socketOpen = false
                 runOnUiThread {
+                    stopHeartbeat()
                     updateConnectionLabel("Connection lost — retrying…")
                     scheduleReconnect()
                 }
@@ -386,6 +398,7 @@ class MainActivity : Activity() {
                 if (socket !== webSocket) return
                 socketOpen = false
                 runOnUiThread {
+                    stopHeartbeat()
                     if (shouldReconnect) {
                         updateConnectionLabel("Connection lost — retrying…")
                         scheduleReconnect()
@@ -403,6 +416,22 @@ class MainActivity : Activity() {
         reconnectHandler.postDelayed({
             if (shouldReconnect) connectToBackend()
         }, 2000)
+    }
+
+    // Heartbeats refresh connection freshness on the backend only. They carry no battery
+    // data, so they never create readings, alerts, or change the reading timestamp.
+    private fun startHeartbeat() {
+        heartbeatHandler.removeCallbacks(heartbeatRunnable)
+        heartbeatHandler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
+    }
+
+    private fun stopHeartbeat() {
+        heartbeatHandler.removeCallbacks(heartbeatRunnable)
+    }
+
+    private fun sendHeartbeat() {
+        if (!socketOpen) return
+        socket?.send(JSONObject().put("type", "heartbeat").toString())
     }
 
     private fun sendBatteryUpdate(showFeedback: Boolean = false) {
@@ -704,6 +733,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         shouldReconnect = false
         reconnectHandler.removeCallbacksAndMessages(null)
+        stopHeartbeat()
         if (receiverRegistered) unregisterReceiver(batteryReceiver)
         socket?.close(1000, "App closed")
         textToSpeech?.shutdown()
@@ -716,6 +746,7 @@ class MainActivity : Activity() {
         private const val NOTIFICATION_PERMISSION_REQUEST = 4108
         private const val NOTIFICATION_ID = 3701
         private const val NOTIFICATION_CHANNEL = "pluggy-battery"
+        private const val HEARTBEAT_INTERVAL_MS = 30_000L
         private const val MATCH_PARENT = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP_CONTENT = ViewGroup.LayoutParams.WRAP_CONTENT
     }
