@@ -55,6 +55,9 @@ class VoltBuddyService : Service() {
     private var socketOpen = false
 
     @Volatile
+    private var connecting = false
+
+    @Volatile
     private var shouldReconnect = false
 
     private var reconnectDelayMs = INITIAL_RECONNECT_MS
@@ -130,18 +133,10 @@ class VoltBuddyService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_CONNECT -> {
-                host = intent.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
-                token = intent.getStringExtra(EXTRA_TOKEN)?.trim().orEmpty()
-                if (host.isNotBlank() && token.length >= 32) {
-                    prefs().edit()
-                        .putString("backend_host", host)
-                        .putString("pairing_token", token)
-                        .putBoolean("auto_connect", true)
-                        .apply()
-                    startForegroundCompat("Connecting to laptop…")
-                    shouldReconnect = true
-                    reconnectDelayMs = INITIAL_RECONNECT_MS
-                    openSocket()
+                val nextHost = intent.getStringExtra(EXTRA_HOST)?.trim().orEmpty()
+                val nextToken = intent.getStringExtra(EXTRA_TOKEN)?.trim().orEmpty()
+                if (nextHost.isNotBlank() && nextToken.length >= 32) {
+                    connect(nextHost, nextToken)
                     return START_STICKY
                 }
             }
@@ -177,16 +172,22 @@ class VoltBuddyService : Service() {
     }
 
     fun connect(newHost: String, newToken: String) {
-        host = newHost.trim()
-        token = newToken.trim()
-        if (host.isBlank() || host.contains("/") || host.contains(" ")) {
+        val trimmedHost = newHost.trim()
+        val trimmedToken = newToken.trim()
+        if (trimmedHost.isBlank() || trimmedHost.contains("/") || trimmedHost.contains(" ")) {
             notifyConnection("Enter a valid laptop IP address", false)
             return
         }
-        if (token.length < 32) {
+        if (trimmedToken.length < 32) {
             notifyConnection("Enter the pairing token shown by the Windows backend", false)
             return
         }
+        if ((socketOpen || connecting) && shouldReconnect && host == trimmedHost && token == trimmedToken) {
+            startForegroundCompat(lastStatusText)
+            return
+        }
+        host = trimmedHost
+        token = trimmedToken
         prefs().edit()
             .putString("backend_host", host)
             .putString("pairing_token", token)
@@ -201,6 +202,7 @@ class VoltBuddyService : Service() {
     fun disconnectAndStop() {
         shouldReconnect = false
         socketOpen = false
+        connecting = false
         prefs().edit().putBoolean("auto_connect", false).apply()
         mainHandler.removeCallbacks(heartbeatRunnable)
         mainHandler.removeCallbacks(reconnectRunnable)
@@ -248,6 +250,7 @@ class VoltBuddyService : Service() {
         socket?.cancel()
         socket = null
         socketOpen = false
+        connecting = true
         notifyConnection("Connecting…", false)
 
         val request = try {
@@ -257,6 +260,7 @@ class VoltBuddyService : Service() {
                 .build()
         } catch (_: IllegalArgumentException) {
             shouldReconnect = false
+            connecting = false
             notifyConnection("Enter a valid laptop IP address", false)
             return
         }
@@ -267,6 +271,7 @@ class VoltBuddyService : Service() {
                     webSocket.cancel()
                     return
                 }
+                connecting = false
                 socketOpen = true
                 reconnectDelayMs = INITIAL_RECONNECT_MS
                 lastSentPercentage = null
@@ -295,6 +300,7 @@ class VoltBuddyService : Service() {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (socket !== webSocket) return
+                connecting = false
                 socketOpen = false
                 mainHandler.post {
                     stopHeartbeat()
@@ -310,6 +316,7 @@ class VoltBuddyService : Service() {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (socket !== webSocket) return
+                connecting = false
                 socketOpen = false
                 mainHandler.post {
                     stopHeartbeat()
@@ -482,11 +489,11 @@ class VoltBuddyService : Service() {
     private fun startForegroundCompat(initialText: String) {
         val notification = buildServiceNotification(initialText)
         if (!foregroundStarted) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
                     SERVICE_NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
                 )
             } else {
                 startForeground(SERVICE_NOTIFICATION_ID, notification)

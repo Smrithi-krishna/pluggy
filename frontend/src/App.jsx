@@ -107,6 +107,9 @@ export default function App() {
   const lastAnnouncedAlert = useRef("");
   const lastNotifiedAlert = useRef("");
   const speaking = useRef(false);
+  const speechToken = useRef(0);
+  const speechTimeout = useRef(null);
+  const latestExpression = useRef("idle");
   const settingsDirty = useRef(false);
 
   useEffect(() => {
@@ -208,24 +211,24 @@ export default function App() {
   useEffect(() => {
     const supported = typeof window !== "undefined" && "speechSynthesis" in window;
     setSpeechSupported(supported);
-    if (!activeAlert) {
-      const android = status.android || {};
-      const windows = status.windows || {};
-      const androidLive = heartbeatFresh(android, now);
-      const windowsLive = heartbeatFresh(windows, now);
-      const charging = (androidLive && android.charging === true) ||
-        (windowsLive && windows.charging === true);
-      if (!speaking.current) {
-        setPluggyExpression(!(androidLive || windowsLive) ? "disconnected" : charging ? "charging" : "idle");
+    const nonSpeakingExpression = (() => {
+      if (!activeAlert) {
+        const android = status.android || {};
+        const windows = status.windows || {};
+        const androidLive = heartbeatFresh(android, now);
+        const windowsLive = heartbeatFresh(windows, now);
+        const charging = (androidLive && android.charging === true) ||
+          (windowsLive && windows.charging === true);
+        return !(androidLive || windowsLive) ? "disconnected" : charging ? "charging" : "idle";
       }
-      return;
-    }
+      return activeAlert.status === "snoozed" ? "sleeping" : (activeAlert.expression || "concerned");
+    })();
+    latestExpression.current = nonSpeakingExpression;
     if (!speaking.current) {
-      if (activeAlert.status === "snoozed") {
-        setPluggyExpression("sleeping");
-      } else {
-        setPluggyExpression(activeAlert.expression || "concerned");
-      }
+      setPluggyExpression(nonSpeakingExpression);
+    }
+    if (!activeAlert) {
+      return;
     }
     const eventKey = `${activeAlert.id}:${activeAlert.status}:${activeAlert.updated_at}`;
     if (
@@ -237,17 +240,7 @@ export default function App() {
     ) {
       lastAnnouncedAlert.current = eventKey;
       const phrase = settings.intensity === "playful" ? `Hey! ${activeAlert.message}` : activeAlert.message;
-      const utterance = new SpeechSynthesisUtterance(phrase);
-      utterance.rate = 0.96;
-      speaking.current = true;
-      utterance.onstart = () => setPluggyExpression("speaking");
-      utterance.onend = () => {
-        speaking.current = false;
-        setPluggyExpression(activeAlert.expression || "idle");
-      };
-      utterance.onerror = utterance.onend;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utterance);
+      speakUtterance(phrase);
     }
     if (
       settings.notifications_enabled &&
@@ -314,19 +307,50 @@ export default function App() {
     setSettingsDraft((current) => ({ ...current, ...patch }));
   };
 
-  const speakMessage = (message) => {
-    if (!speechSupported || !settings.sound_enabled || settings.intensity === "quiet" || !message) return;
-    window.speechSynthesis.cancel();
+  const speakUtterance = (message) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window) || !message) return;
+    const token = ++speechToken.current;
+    window.clearTimeout(speechTimeout.current);
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore browser speech cancellation failures.
+    }
+    const finishSpeech = () => {
+      if (speechToken.current !== token) return;
+      window.clearTimeout(speechTimeout.current);
+      speaking.current = false;
+      setPluggyExpression(latestExpression.current);
+    };
     speaking.current = true;
     setPluggyExpression("speaking");
     const utterance = new SpeechSynthesisUtterance(message);
     utterance.rate = 0.96;
-    utterance.onend = () => {
-      speaking.current = false;
-      setPluggyExpression(activeAlert?.expression || "idle");
+    utterance.onstart = () => {
+      if (speechToken.current === token) setPluggyExpression("speaking");
     };
-    utterance.onerror = utterance.onend;
-    window.speechSynthesis.speak(utterance);
+    utterance.onend = finishSpeech;
+    utterance.onerror = finishSpeech;
+    // Guard against browsers that drop speech callbacks without firing onend/onerror.
+    speechTimeout.current = window.setTimeout(finishSpeech, 12_000);
+    try {
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      finishSpeech();
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      speechToken.current += 1;
+      window.clearTimeout(speechTimeout.current);
+      speaking.current = false;
+    };
+  }, []);
+
+  const speakMessage = (message) => {
+    if (!speechSupported || !settings.sound_enabled || settings.intensity === "quiet" || !message) return;
+    speakUtterance(message);
   };
 
   const startSpeechCommand = () => {
