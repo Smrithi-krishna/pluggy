@@ -1,96 +1,210 @@
-# VoltBuddy
+# VoltBuddy 🔋
 
-VoltBuddy brings an Android phone and Windows laptop battery status together over a local Wi-Fi network. **Pluggy** is the same small, supportive battery companion on both screens: it celebrates a full charge and gives a gentle low-battery nudge without adding another cloud account or paid service.
+**Your phone and laptop batteries, together in one place.**
 
-## What it does
+VoltBuddy is a local-network battery monitoring application that connects an Android phone and a Windows laptop through a FastAPI backend. It brings both battery readings into one dashboard and uses **Pluggy**, a friendly battery companion, to deliver synchronized alerts and reminders.
 
-- Streams the Android battery percentage and charging state to a Windows FastAPI backend.
-- Samples the Windows battery through `psutil` and streams both readings to the dashboard and Android app.
-- Raises one low-battery alert per crossing, and a full-charge alert when a device is charging at its configured full threshold.
-- Saves alert state, preferences, readings, and two-minute snoozes in local SQLite. Reminders re-check the last known battery condition before firing.
-- Synchronizes thresholds, notification/sound preferences, interaction intensity, alerts, and actions between connected apps.
-- Provides original lightweight Pluggy artwork, five expressions, optional system/browser speech, and manual controls.
-- Keeps all battery and reminder logic independent of speech services.
+Pluggy is designed to make battery monitoring feel a little more personal: a gentle nudge when a device needs charging and a celebration when it reaches its configured full-charge threshold.
 
-This is a local-network prototype; it does not use cloud infrastructure, paid APIs, or an AI model.
+---
 
-## Repository layout
+## ✨ Features
+
+### Cross-device battery monitoring
+- Monitor Android phone battery percentage and charging status.
+- Monitor Windows laptop battery percentage and charging status.
+- View both devices together in a React dashboard.
+- Synchronize live device states between the dashboard and Android app.
+- Display connection status and distinguish current readings from stale readings.
+
+### Pluggy — your battery companion
+- Animated dashboard character and native Android companion.
+- Multiple expressions reflecting battery and alert states.
+- Friendly low-battery and full-charge messages.
+- Quiet, Balanced and Playful interaction modes.
+- Optional spoken alerts using browser speech synthesis and Android Text-to-Speech.
+
+### Smart alerts and reminders
+- Configurable low-battery and fully-charged thresholds.
+- Low-battery alerts when a device crosses its configured threshold.
+- Full-charge alerts when a device is charging at or above its configured threshold.
+- Alert deduplication to avoid repeatedly generating the same alert.
+- Snooze, Dismiss and Remind me actions.
+- Persistent two-minute reminders that recheck the latest available battery condition before firing.
+
+### Voice interaction
+- Hear Pluggy's spoken messages.
+- Use voice input to say **Snooze**, **Dismiss** or **Remind me**.
+- Browser speech recognition and Android's installed system speech-recognition provider are used where available.
+- Manual controls remain available when speech recognition is unavailable.
+
+### Android background connectivity
+- Foreground service maintains the phone-to-backend WebSocket connection.
+- Automatic reconnection after network interruptions when enabled.
+- Battery updates and periodic heartbeats.
+- Android notifications with separate audible and silent notification channels.
+- User-controlled connection and notification settings.
+
+### Local-first design
+- Local SQLite database for settings, readings and alert state.
+- No cloud account required.
+- No paid API required for core functionality.
+- Battery monitoring and alert logic work independently of speech services.
+
+---
+
+## 🛠️ Technology stack
+
+| Component | Technologies |
+|---|---|
+| Backend | Python, FastAPI, Uvicorn |
+| Database | SQLite |
+| Windows monitoring | psutil |
+| Real-time communication | WebSockets |
+| Dashboard | React, Vite, CSS |
+| Android application | Kotlin, Android SDK |
+| Android networking | OkHttp |
+| Android speech | Text-to-Speech and system speech recognition |
+| Browser speech | Web Speech APIs |
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart TD
+    A[Android Phone] -->|Battery readings and heartbeat| B[FastAPI Backend]
+    C[Windows Laptop] -->|Battery monitoring via psutil| B
+    B <-->|Persistent state| D[(SQLite Database)]
+    B -->|WebSocket updates| E[React Dashboard]
+    B -->|WebSocket updates| A
+    E -->|Settings and alert actions| B
+    A -->|Settings and alert actions| B
+    E --> F[Pluggy]
+    A --> F
+```
+
+### How it works
+
+1. The Android application reads battery information from Android battery APIs.
+2. The backend monitors Windows battery information using `psutil`.
+3. Both devices communicate with the backend over authenticated WebSocket connections.
+4. The backend evaluates battery readings against saved thresholds.
+5. Alert states, settings and reminders are persisted in SQLite.
+6. The dashboard and Android application receive synchronized updates.
+7. Users can interact with Pluggy through the available manual and voice controls.
+
+---
+
+## 📁 Project structure
 
 ```text
-backend/       FastAPI HTTP/WebSocket server, battery monitor, SQLite alert service, tests
-android/       Native Kotlin Android app and matching Canvas-drawn Pluggy
-frontend/      React + Vite dashboard and matching animated SVG Pluggy
-docs/          Screenshots and demo material
+pluggy/
+│
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── models.py
+│   │   ├── monitor.py
+│   │   ├── pluggy.py
+│   │   ├── security.py
+│   │   └── state.py
+│   ├── tests/
+│   ├── requirements.txt
+│   └── requirements-dev.txt
+│
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx
+│   │   ├── Pluggy.jsx
+│   │   └── ...
+│   ├── package.json
+│   └── ...
+│
+├── android/
+│   ├── app/
+│   │   └── src/main/
+│   │       ├── java/com/voltbuddy/
+│   │       └── AndroidManifest.xml
+│   ├── build.gradle.kts
+│   └── gradlew
+│
+├── docs/
+│   └── screenshots/
+│
+└── README.md
 ```
 
-## Architecture and data flow
+---
 
-```mermaid
-flowchart LR
-    A[Android battery APIs] -->|authenticated WebSocket| B[Windows FastAPI backend]
-    W[Windows psutil monitor] --> B
-    B -->|WebSocket state broadcast| D[React + Vite dashboard]
-    B -->|WebSocket state broadcast| AUI[Android VoltBuddy UI]
-    D -->|authenticated HTTP actions and preferences| B
-    AUI -->|authenticated WebSocket actions and battery readings| B
-    B <-->|local SQLite| DB[(settings, readings, alerts, reminders)]
+## ⚙️ Requirements
+
+- Windows 10 or Windows 11.
+- Python 3.10 or later.
+- Node.js 20 or later.
+- Android Studio and a compatible Android SDK.
+- JDK 17.
+- An Android phone.
+- A trusted Wi-Fi network shared by the Windows laptop and Android phone.
+
+The Android phone and Windows laptop must be able to communicate over the local network.
+
+---
+
+## 🚀 Getting started
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/Smrithi-krishna/pluggy.git
+cd pluggy
 ```
 
-```mermaid
-sequenceDiagram
-    participant Phone as Android phone
-    participant API as Windows FastAPI
-    participant DB as Local SQLite
-    participant UI as Dashboard / Android UI
-    Phone->>API: Battery percentage + charging state
-    API->>DB: Store reading; evaluate threshold crossing
-    API-->>UI: Broadcast device state and Pluggy alert
-    UI->>API: Snooze, dismiss, remind, or update settings
-    API->>DB: Persist interaction/preferences
-    Note over API,DB: A snooze is due in 120 seconds; the latest reading is checked again
-    API-->>UI: Broadcast reminder if the condition still applies
-```
+### 2. Set up the backend
 
-The backend exposes `/health` as a basic readiness check. `/api/status`, settings/actions, and both WebSockets require a pairing token. The dashboard obtains the token from the backend's loopback-only endpoint when it is opened on the Windows host. Android uses the token printed by the backend at startup.
-
-For Milestone 2 clients, the backend retains the prior `/api/buddy/*` routes and a `buddy` status alias; all current UI labels and requests use Pluggy.
-
-## Requirements
-
-- Windows 10/11, Python 3.10+ (Python 3.12 recommended), and Node.js 20+
-- Android Studio with a compatible Android SDK and JDK (the project uses Android Gradle Plugin 8.7.3 / Kotlin 2.0.21)
-- Android phone and Windows laptop on the same trusted Wi-Fi network, with client-to-client traffic allowed
-- Windows Firewall access to TCP port 8000 on that private network
-
-Dependencies are free. The dashboard and backend run on the Windows laptop; only Android Studio/SDK is needed to build/install the phone app.
-
-## Start the Windows backend
-
-From the project root in PowerShell:
+Open PowerShell in the project directory:
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r backend\requirements.txt
+```
+
+Start the backend:
+
+```powershell
 python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open `http://localhost:8000/api/pairing-token` in a browser on the backend laptop to retrieve the **VoltBuddy pairing token**, then enter it in the Android app. Treat it as a password: do not paste it into a public chat, screenshot, issue, or repository. It is generated once and saved beside the SQLite database so it remains stable across restarts. To supply your own stable token, set `VOLTBUDDY_PAIRING_TOKEN` to a random value of at least 32 characters before starting the backend. Do not commit the value. The pairing-token endpoint only serves loopback requests with a local Host and Origin.
+The backend will be available at:
 
-Find the laptop's current Wi-Fi IPv4 address with `ipconfig`. The phone needs that address (not `localhost`) in its connection field; do not hardcode it in source. Allow the Python process or port 8000 through Windows Firewall only on a trusted private network.
+```text
+http://localhost:8000
+```
 
-- Health check: `http://localhost:8000/health`
-- Authenticated status API: `http://localhost:8000/api/status`
-- Pluggy settings: `PUT /api/pluggy/settings`
-- Pluggy action: `POST /api/pluggy/action`
-- Android WebSocket: `ws://<CURRENT-LAPTOP-IP>:8000/ws/android`
-- Dashboard WebSocket: `ws://localhost:8000/ws/dashboard`
+Check backend health:
 
-The HTTP status endpoint and settings/action routes require `Authorization: Bearer <pairing-token>`. The WebSocket endpoints also require the token. `/health` deliberately returns only basic readiness information.
+```text
+http://localhost:8000/health
+```
 
-## Start the dashboard
+### 3. Pairing token
 
-In another PowerShell window:
+Open the following URL in a browser on the Windows laptop:
+
+```text
+http://localhost:8000/api/pairing-token
+```
+
+Retrieve the generated pairing token.
+
+The token is used to authenticate the dashboard and Android application. Keep it private and never commit it to the repository.
+
+The token is stored locally beside the SQLite database and remains stable across backend restarts.
+
+### 4. Start the dashboard
+
+Open another PowerShell window:
 
 ```powershell
 cd frontend
@@ -98,95 +212,145 @@ npm install
 npm run dev -- --host 0.0.0.0
 ```
 
-Open the Vite URL (normally `http://localhost:5173`) **in a browser on the Windows host**. The app fetches its token through the local-only pairing endpoint. No token should be embedded in the frontend build.
+Open the Vite development URL, normally:
 
-## Install and pair Android
+```text
+http://localhost:5173
+```
 
-1. Open `android` in Android Studio and let Gradle sync.
-2. Select a phone/emulator and run the `app` configuration. For a physical device, enable USB debugging or install an APK built from Android Studio.
-3. Keep the phone and laptop on the same Wi-Fi. Enter the laptop's current Wi-Fi IPv4 address and the pairing token printed by the backend, then tap **Connect**.
-4. Android reads battery state through `ACTION_BATTERY_CHANGED`; no battery-reading runtime permission is needed. Android 13+ asks for notification permission only after the user enables notifications.
-5. The app sends its current reading on connect and on Android battery-change broadcasts. While connected it also sends a heartbeat every 30 seconds so the backend knows the connection is alive. Heartbeats carry no battery data and do not change the reading time. **Send test update** sends the current reading immediately.
-6. If the connection drops, verify the address, backend, firewall, and router client isolation. The Android app and dashboard retry after network interruptions.
+The dashboard retrieves the pairing token through the backend's local-only endpoint.
 
-`psutil` may report no battery on a desktop or unsupported laptop. In that case the backend can be connected while the Windows battery percentage is shown as unavailable.
+### 5. Install and connect the Android application
 
-## Pluggy alerts and preferences
+1. Open the `android` directory in Android Studio.
+2. Allow Gradle to synchronize the project.
+3. Connect an Android phone or start an emulator.
+4. Build and install the Android application.
+5. Start the backend and ensure the phone and laptop share the same Wi-Fi network.
+6. Find the laptop's current Wi-Fi IPv4 address using `ipconfig`.
+7. Enter the laptop IP address and pairing token in VoltBuddy.
+8. Tap **Connect**.
 
-Defaults are 20% low battery and 100% fully charged. Set the low threshold from 1–99 and the full threshold from 50–100; the full threshold must be greater than the low threshold. Low alerts fire when a reading crosses down to or below the low threshold. Full alerts require both a reading at/above the full threshold and a charging state.
+Use the laptop's current network IP address instead of `localhost` when pairing a physical Android phone.
 
-An alert episode is not repeated while its condition remains active, including after dismiss. It can fire again after the condition clears and crosses again. **Snooze** and **Remind me** set a persistent 120-second reminder; **Dismiss** ends the current alert. When the reminder is due, the backend checks the latest reading it has for that device and resolves the reminder if the condition has cleared. Settings and actions are synchronized between connected clients.
+### Build the Android APK
 
-Preferences:
+From the `android` directory:
 
-- **Notifications** controls browser/Android system notifications. Browser permission is requested only after an explicit user click; Android 13+ has its own permission prompt.
-- **Sound & voice** controls Pluggy's spoken output and notification sound.
-- **Interaction** supports Quiet, Balanced, and Playful wording/behavior.
+```powershell
+.\gradlew.bat assembleDebug
+```
 
-The database defaults to `%USERPROFILE%\.voltbuddy\state.sqlite3`. Set `VOLTBUDDY_DB_PATH` before starting the backend to use another file. Back it up to preserve settings and reminders.
+The debug APK is generated at:
 
-## Voice and Gnani AI
+```text
+android/app/build/outputs/apk/debug/app-debug.apk
+```
 
-Pluggy's dashboard TTS uses the browser's built-in `speechSynthesis` API when available. Android uses the platform `TextToSpeech` engine. Voice commands use browser `SpeechRecognition` where supported or Android's installed system recognition activity. Browser and OS speech providers differ; some recognition providers may process audio outside the device. Manual Snooze, Dismiss, and Remind me controls always remain available.
+---
 
-No Gnani integration guide, SDK configuration, or credentials were present in the inspected repository/environment. Therefore, this implementation does **not** call Gnani and does not claim a Gnani integration. Battery monitoring, alerts, preferences, and reminders continue to work without speech APIs or credentials.
+## 🔔 Pluggy settings and behaviour
 
-## Screenshot
+| Setting | Description |
+|---|---|
+| Low battery | Threshold for low-battery alerts; default 20%. |
+| Fully charged | Threshold for full-charge alerts; default 100%. |
+| Notifications | Enables or disables system notifications. |
+| Sound & voice | Controls spoken alerts and notification sound behaviour. |
+| Interaction | Quiet, Balanced or Playful interaction style. |
 
-The dashboard screenshot is captured from the running local app: it shows a live Windows reading and the realistic disconnected Android state:
+### Alert actions
 
-![VoltBuddy dashboard with Pluggy and disconnected device states](docs/screenshots/voltbuddy-dashboard.png)
+- **Snooze:** Temporarily pauses an alert and schedules a two-minute reminder.
+- **Dismiss:** Dismisses the current alert.
+- **Remind me:** Schedules another reminder after two minutes.
 
-## Hackathon presentation
+The backend checks the latest available device reading before sending a reminder. If the battery condition no longer applies, the reminder is resolved instead of unnecessarily repeating the alert.
 
-**Problem:** Phone and laptop battery warnings are isolated, easy to miss, and rarely offer a shared view across devices.
+---
 
-**Solution:** VoltBuddy turns local battery readings into one synchronized, glanceable view and a friendly companion that makes cross-device alerts actionable.
+## 🔐 Security and privacy
 
-**Technical architecture:** Android battery broadcasts and Windows `psutil` sampling feed a local FastAPI service. WebSockets distribute live states and Pluggy actions; SQLite persists preferences and reminder/alert state. React/Vite and native Kotlin render the same Pluggy identity.
+VoltBuddy uses a pairing token to authenticate HTTP requests and WebSocket connections.
 
-**AI role:** No generative AI is used. Speech output and optional speech recognition come from browser/OS platform APIs, and are explicitly optional. This keeps the core experience deterministic, private to the local network, and usable when speech is unavailable.
+- The pairing token is generated and stored locally.
+- The dashboard does not embed the token in its frontend build.
+- Incoming battery messages are validated.
+- The pairing-token endpoint is restricted to local requests.
+- Battery readings, settings and reminder state are stored in a local SQLite database.
 
-**What makes Pluggy different:** It unifies two devices, deduplicates threshold episodes, synchronizes dismiss/snooze actions, and checks whether a condition still applies before a reminder instead of repeating generic alerts blindly.
+**Network limitation:** The current local-network HTTP and WebSocket transport uses `http://` and `ws://`, not TLS. Use VoltBuddy only on a trusted private network. Do not expose backend port `8000` to the public internet or use the application on untrusted Wi-Fi.
 
-### Reliable demo sequence
+Speech recognition and speech synthesis depend on the browser or Android system provider. Depending on the provider, voice processing may occur outside the device.
 
-1. Start the backend and dashboard on the Windows laptop; point out that the token stays local and is not embedded in the frontend.
-2. Pair the Android app using the live laptop IP and backend token. Show the phone and laptop battery cards update.
-3. Save a low threshold just above the phone's current percentage, or use a controlled test reading in a development environment, and show Pluggy's concerned alert on both devices.
-4. Press **Snooze · 2 min** and show the sleeping expression and scheduled reminder state. For a short live presentation, explain that the timer is intentionally two minutes; do not claim a shortened timer as the product behavior.
-5. If practical, raise the battery above the threshold and wait for the reminder time to demonstrate that the condition is rechecked and the alert is resolved. Otherwise show persisted settings/reminder state and describe this as an unperformed timing test.
-6. Demonstrate Dismiss, browser/Android notification permission, and speech controls only if the target device/browser supports them.
-7. Disconnect/reconnect Wi-Fi or the app once to show the connection indicator and retry behavior.
+---
 
-## Verification
+## 🧪 Testing
+
+### Backend tests
 
 From the project root:
 
 ```powershell
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r backend\requirements-dev.txt
 python -m pytest backend\tests -q
+```
+
+### Frontend production build
+
+```powershell
 cd frontend
 npm run build
 ```
 
-Automated backend tests exercise status/auth, strict battery payload validation, WebSocket updates and disconnect state, settings persistence/synchronization, low/full threshold alerts and deduplication, and persistent reminder behavior. They use mocked Windows battery readings and an in-process test client; passing tests do not establish physical-device Wi-Fi behavior.
+### Android build
 
-Latest local verification: **35 backend tests passed** and **`npm run build` succeeded**. Pytest reports one upstream Starlette deprecation warning about its `httpx` test-client integration. Android compilation was not run because this checkout does not include a Gradle wrapper and no Gradle/Android SDK executable was available in the environment.
+```powershell
+cd android
+.\gradlew.bat compileDebugKotlin assembleDebug
+```
 
-### Not verified in this environment
+Automated tests cover backend authentication, battery payload validation, state updates, alert evaluation, settings persistence, WebSocket behaviour and reminder handling.
 
-- A physical Android build/install and real phone-to-laptop pairing over Wi-Fi
-- Actual Windows battery telemetry on a supported laptop and behavior across that laptop's sleep/network transitions
-- Android 13+ notification permission, notification sound, and platform TTS on a device
-- Browser/OS speech recognition provider behavior and privacy characteristics
-- Waiting a full two minutes in a physical end-to-end demo (unit tests adjust the stored deadline to cover due/reminder logic)
-- Router/firewall settings on the target event network
+Physical Android installation, notification behaviour and real phone-to-laptop network connectivity should also be tested on the target devices.
 
-Android build/install, physical phone pairing, and Windows network/firewall behavior remain manual-test items. The backend and frontend results above were run against the current checkout.
+---
 
-## Security and limitations
+## 🗺️ Roadmap
 
-The pairing token authenticates HTTP/WebSocket access, and incoming battery messages are strictly validated. The token is persisted locally and is not included in frontend source or build configuration. However, the current LAN transport is plain HTTP/WebSocket (`ws://`), not TLS: a trusted Wi-Fi network is required, and a nearby network observer could potentially capture the token/traffic. Do not expose port 8000 to the public internet or use VoltBuddy on an untrusted network. Windows Firewall should allow only the private-network profile.
+- [x] Android battery monitoring.
+- [x] Windows laptop battery monitoring.
+- [x] Real-time synchronization.
+- [x] Pluggy companion and expressions.
+- [x] Configurable battery thresholds.
+- [x] Persistent alerts and reminders.
+- [x] Android foreground connectivity service.
+- [x] Notification and sound preferences.
+- [x] Browser and Android voice interaction.
+- [ ] Explore Gnani AI integration for richer voice-command interaction.
+- [ ] Further improve cross-device reliability and user experience.
 
-Android battery updates depend on the app's active process and OS battery broadcasts; this prototype does not implement a foreground service or guarantee background delivery after Android suspends/kills the app. A reminder re-checks the last known battery condition of a connected device. Connection freshness comes from heartbeats (every 30 seconds from Android). A device with no heartbeat or battery message for 90 seconds stops driving alerts and reminders: existing alerts are kept unchanged, and the stored reading is re-checked when a heartbeat resumes. A device with no heartbeat or battery message for 15 minutes is treated as expired; an explicitly disconnected device is treated as unavailable immediately. Both cases stop stale readings from triggering alerts. After a backend restart, devices stay disconnected until they reconnect. Browser notification/speech support varies by browser. These constraints do not block local manual controls or the core backend reminder state.
+*The Gnani AI integration is an experimental future direction, not part of the current implementation.*
+
+---
+
+## 🎬 Demo
+
+A demonstration video and additional screenshots will be added here.
+
+---
+
+## 💡 Project motivation
+
+Battery warnings are usually isolated to individual devices. When working across a phone and laptop, it can be easy to miss a notification or lose track of which device needs charging.
+
+VoltBuddy brings both devices into one synchronized experience, with Pluggy acting as a friendly companion that turns battery monitoring into something more approachable.
+
+The project combines native Android development, backend engineering, real-time communication, persistent state management and frontend development into one local-first application.
+
+---
+
+**Built with curiosity, code and a little companion named Pluggy. 💜**
+
+Repository: [Smrithi-krishna/pluggy](https://github.com/Smrithi-krishna/pluggy)
