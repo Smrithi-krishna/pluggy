@@ -340,19 +340,18 @@ def test_snooze_persists_and_reminds_only_if_condition_still_applies(tmp_path) -
             (alert["id"],),
         )
 
-    restarted_store = PluggyService(database)
-    assert restarted_store.remind_due() is True
-    assert restarted_store.snapshot()["alerts"][0]["status"] == "active"
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"][0]["status"] == "active"
 
-    restarted_store.act(alert["id"], "snooze")
+    store.act(alert["id"], "snooze")
     with sqlite3.connect(database) as connection:
         connection.execute(
             "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
             (alert["id"],),
         )
-    restarted_store.record_battery("android", 24, False)
-    assert restarted_store.remind_due() is False
-    assert restarted_store.snapshot()["alerts"] == []
+    store.record_battery("android", 24, False)
+    assert store.remind_due() is False
+    assert store.snapshot()["alerts"] == []
 
 
 def test_remind_action_is_persistent_and_realerts_after_two_minutes(tmp_path) -> None:
@@ -369,8 +368,8 @@ def test_remind_action_is_persistent_and_realerts_after_two_minutes(tmp_path) ->
             "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
             (alert_id,),
         )
-    assert PluggyService(database).remind_due() is True
-    assert PluggyService(database).snapshot()["alerts"][0]["status"] == "active"
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"][0]["status"] == "active"
 
 
 def test_dismissed_condition_does_not_repeat_until_crossed_again(tmp_path) -> None:
@@ -410,9 +409,9 @@ def test_lowering_threshold_evaluates_existing_reading_immediately(tmp_path) -> 
         )
     assert store.snapshot()["alerts"] == []
     store.update_settings(35, 100)
-    alerts = store.snapshot()["alerts"]
-    assert len(alerts) == 1
-    assert alerts[0]["kind"] == "low"
+    assert store.snapshot()["alerts"] == []
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT connected FROM readings WHERE device = 'android'").fetchone()[0] == 0
 
 
 def test_identical_readings_do_not_touch_active_alert(tmp_path) -> None:
@@ -445,15 +444,35 @@ def test_idle_phone_rechecks_old_reading_when_snoozed_reminder_is_due(tmp_path) 
     alert_id = store.snapshot()["alerts"][0]["id"]
     store.act(alert_id, "snooze")
     with sqlite3.connect(store.database_path) as connection:
-        connection.execute(
-            "UPDATE readings SET reading_at = '2000-01-01T00:00:00+00:00', connected = 1 WHERE device = 'android'"
-        )
-        connection.execute(
-            "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
-            (alert_id,),
-        )
+        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert_id,))
     assert store.remind_due() is True
     assert store.snapshot()["alerts"][0]["status"] == "active"
+
+
+def test_backend_restart_marks_previous_readings_disconnected(tmp_path) -> None:
+    database = tmp_path / "restart.sqlite3"
+    original = PluggyService(database)
+    original.record_battery("android", 18, False)
+    original.act(original.snapshot()["alerts"][0]["id"], "snooze")
+    with sqlite3.connect(database) as connection:
+        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00'")
+    restarted = PluggyService(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT connected FROM readings WHERE device = 'android'").fetchone()[0] == 0
+    assert restarted.remind_due() is True
+    assert restarted.snapshot()["alerts"] == []
+
+
+def test_expired_reading_cannot_trigger_reminder_even_if_connection_flag_survives(tmp_path) -> None:
+    store = PluggyService(tmp_path / "expired-reminder.sqlite3")
+    store.record_battery("android", 18, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(alert_id, "snooze")
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE readings SET reading_at = '2000-01-01T00:00:00+00:00', connected = 1")
+        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert_id,))
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"] == []
 
 
 def test_idle_and_explicit_disconnect_are_distinct_for_reminders(tmp_path) -> None:

@@ -15,6 +15,7 @@ DEFAULT_SETTINGS = {
     "intensity": "balanced",
 }
 SNOOZE_SECONDS = 120
+MAX_READING_AGE_SECONDS = 15 * 60
 INTENSITIES = {"quiet", "balanced", "playful"}
 
 
@@ -107,6 +108,9 @@ class PluggyService:
                 """,
                 (DEFAULT_SETTINGS["low_threshold"], DEFAULT_SETTINGS["full_threshold"]),
             )
+            # A process restart cannot prove that a device is still connected.
+            # Devices must send a fresh reading before becoming live again.
+            connection.execute("UPDATE readings SET connected = 0")
 
     def get_settings(self) -> dict[str, Any]:
         with self._connection() as connection:
@@ -160,6 +164,9 @@ class PluggyService:
         for reading in connection.execute(
             "SELECT device, percentage, charging, reading_at FROM readings WHERE connected = 1"
         ).fetchall():
+            if self._reading_expired(reading, now):
+                connection.execute("UPDATE readings SET connected = 0 WHERE device = ?", (reading["device"],))
+                continue
             self._evaluate_alerts(
                 connection,
                 reading["device"],
@@ -168,6 +175,11 @@ class PluggyService:
                 now,
                 force_crossing=True,
             )
+
+    @staticmethod
+    def _reading_expired(reading: sqlite3.Row, now: datetime) -> bool:
+        reading_at = datetime.fromisoformat(reading["reading_at"])
+        return (now - reading_at).total_seconds() > MAX_READING_AGE_SECONDS
 
     def snapshot(self) -> dict[str, Any]:
         now = _now()
@@ -333,6 +345,11 @@ class PluggyService:
                 settings = connection.execute(
                     "SELECT low_threshold, full_threshold FROM settings WHERE singleton = 1"
                 ).fetchone()
+                if reading and reading["connected"] and self._reading_expired(reading, now):
+                    connection.execute(
+                        "UPDATE readings SET connected = 0 WHERE device = ?", (alert["device"],)
+                    )
+                    reading = None
                 still_applies = bool(
                     reading
                     and reading["connected"]

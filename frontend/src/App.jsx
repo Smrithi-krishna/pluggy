@@ -29,11 +29,11 @@ function latestDeviceReadingAt(data) {
   return timestamps[0] || null;
 }
 
-function BatteryCard({ device, label, battery }) {
+function BatteryCard({ device, label, battery, now }) {
   const percent = battery?.percentage;
   const known = typeof percent === "number";
   const readingAt = battery?.reading_at ? new Date(battery.reading_at) : null;
-  const readingAge = readingAt ? Math.max(0, Date.now() - readingAt.getTime()) : 0;
+  const readingAge = readingAt ? Math.max(0, now - readingAt.getTime()) : 0;
   const stale = known && (!battery?.connected || readingAge > 30_000);
   const charging = battery?.charging;
   const chargeLabel = charging === null || charging === undefined
@@ -81,6 +81,7 @@ function BatteryCard({ device, label, battery }) {
 
 export default function App() {
   const [status, setStatus] = useState(emptyStatus);
+  const [now, setNow] = useState(() => Date.now());
   const [backendOnline, setBackendOnline] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [pluggyExpression, setPluggyExpression] = useState("idle");
@@ -92,6 +93,11 @@ export default function App() {
   const lastAnnouncedAlert = useRef("");
   const lastNotifiedAlert = useRef("");
   const settingsDirty = useRef(false);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const pluggy = status.pluggy || emptyStatus.pluggy;
   const alerts = pluggy.alerts || [];
@@ -145,7 +151,7 @@ export default function App() {
         if (!settingsDirty.current) {
           setSettingsDraft(data.pluggy?.settings || emptyStatus.pluggy.settings);
         }
-        setLastUpdated(latestDeviceReadingAt(data));
+        setLastUpdated(latestDeviceReadingAt(data) || (data.updated_at ? new Date(data.updated_at) : null));
         setBackendOnline(true);
         socket = new WebSocket(`${socketBase}/ws/dashboard`, ["voltbuddy-v1", `token.${token}`]);
         socket.onopen = () => setBackendOnline(true);
@@ -157,7 +163,7 @@ export default function App() {
             if (!settingsDirty.current) {
               setSettingsDraft(next.pluggy?.settings || emptyStatus.pluggy.settings);
             }
-            setLastUpdated(latestDeviceReadingAt(next));
+            setLastUpdated(latestDeviceReadingAt(next) || (next.updated_at ? new Date(next.updated_at) : null));
             setBackendOnline(true);
           } catch {
             // Ignore malformed frames and retain the last known dashboard state.
@@ -332,8 +338,8 @@ export default function App() {
       )}
 
       <section className="device-grid" aria-label="Device battery status">
-          <BatteryCard device="phone" label="Android phone" battery={status.android} />
-          <BatteryCard device="laptop" label="Windows laptop" battery={status.windows} />
+          <BatteryCard device="phone" label="Android phone" battery={status.android} now={now} />
+          <BatteryCard device="laptop" label="Windows laptop" battery={status.windows} now={now} />
       </section>
 
       <section className="pluggy-panel" aria-label="Pluggy battery companion">
@@ -410,7 +416,11 @@ export default function App() {
 
       <footer>
         <span>Local network only <i>·</i> Your data stays with you</span>
-        <span>{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Waiting for first update"}</span>
+        <span>{latestDeviceReadingAt(status)
+          ? `Last reading ${latestDeviceReadingAt(status).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+          : lastUpdated
+            ? `Backend checked ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+            : "Waiting for backend"}</span>
       </footer>
     </main>
   );
