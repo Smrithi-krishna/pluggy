@@ -383,6 +383,8 @@ def test_dismissed_condition_does_not_repeat_until_crossed_again(tmp_path) -> No
     assert store.snapshot()["alerts"] == []
 
     store.record_battery("android", 25, False)
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT status FROM alerts WHERE id = ?", (alert_id,)).fetchone()[0] == "resolved"
     store.record_battery("android", 19, False)
     assert len(store.snapshot()["alerts"]) == 1
     assert store.snapshot()["alerts"][0]["id"] != alert_id
@@ -402,6 +404,10 @@ def test_fully_charged_alert_requires_charging_state(tmp_path) -> None:
 def test_lowering_threshold_evaluates_existing_reading_immediately(tmp_path) -> None:
     store = PluggyService(tmp_path / "threshold-change.sqlite3")
     store.record_battery("android", 30, False)
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute(
+            "UPDATE readings SET reading_at = '2000-01-01T00:00:00+00:00' WHERE device = 'android'"
+        )
     assert store.snapshot()["alerts"] == []
     store.update_settings(35, 100)
     alerts = store.snapshot()["alerts"]
@@ -431,3 +437,41 @@ def test_disconnected_reading_cannot_reactivate_due_reminder(tmp_path) -> None:
         connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (alert_id,))
     assert store.remind_due() is True
     assert store.snapshot()["alerts"] == []
+
+
+def test_idle_phone_rechecks_old_reading_when_snoozed_reminder_is_due(tmp_path) -> None:
+    store = PluggyService(tmp_path / "idle-phone-reminder.sqlite3")
+    store.record_battery("android", 18, False)
+    alert_id = store.snapshot()["alerts"][0]["id"]
+    store.act(alert_id, "snooze")
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute(
+            "UPDATE readings SET reading_at = '2000-01-01T00:00:00+00:00', connected = 1 WHERE device = 'android'"
+        )
+        connection.execute(
+            "UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (alert_id,),
+        )
+    assert store.remind_due() is True
+    assert store.snapshot()["alerts"][0]["status"] == "active"
+
+
+def test_idle_and_explicit_disconnect_are_distinct_for_reminders(tmp_path) -> None:
+    idle = PluggyService(tmp_path / "idle.sqlite3")
+    idle.record_battery("android", 18, False)
+    idle_alert = idle.snapshot()["alerts"][0]["id"]
+    idle.act(idle_alert, "snooze")
+    with sqlite3.connect(idle.database_path) as connection:
+        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (idle_alert,))
+    assert idle.remind_due() is True
+    assert idle.snapshot()["alerts"][0]["status"] == "active"
+
+    disconnected = PluggyService(tmp_path / "disconnected.sqlite3")
+    disconnected.record_battery("android", 18, False)
+    disconnected_alert = disconnected.snapshot()["alerts"][0]["id"]
+    disconnected.act(disconnected_alert, "snooze")
+    disconnected.mark_disconnected("android")
+    with sqlite3.connect(disconnected.database_path) as connection:
+        connection.execute("UPDATE alerts SET remind_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (disconnected_alert,))
+    assert disconnected.remind_due() is True
+    assert disconnected.snapshot()["alerts"] == []

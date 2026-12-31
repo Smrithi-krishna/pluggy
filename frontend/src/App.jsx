@@ -20,10 +20,21 @@ const emptyStatus = {
   },
 };
 
+function latestDeviceReadingAt(data) {
+  const timestamps = [data?.android?.reading_at, data?.windows?.reading_at]
+    .filter(Boolean)
+    .map((value) => new Date(value))
+    .filter((value) => !Number.isNaN(value.getTime()))
+    .sort((a, b) => b - a);
+  return timestamps[0] || null;
+}
+
 function BatteryCard({ device, label, battery }) {
   const percent = battery?.percentage;
   const known = typeof percent === "number";
-  const stale = known && !battery?.connected;
+  const readingAt = battery?.reading_at ? new Date(battery.reading_at) : null;
+  const readingAge = readingAt ? Math.max(0, Date.now() - readingAt.getTime()) : 0;
+  const stale = known && (!battery?.connected || readingAge > 30_000);
   const charging = battery?.charging;
   const chargeLabel = charging === null || charging === undefined
     ? "Charging status unavailable"
@@ -51,6 +62,9 @@ function BatteryCard({ device, label, battery }) {
         <span aria-hidden="true">{charging === true ? "⚡" : charging === false ? "◉" : "·"}</span>
         {chargeLabel}
       </p>
+      {readingAt && known && (
+        <p className="card-hint">Last reading {readingAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p>
+      )}
       {!battery?.connected && (
         <p className="card-hint">
           {stale
@@ -131,7 +145,7 @@ export default function App() {
         if (!settingsDirty.current) {
           setSettingsDraft(data.pluggy?.settings || emptyStatus.pluggy.settings);
         }
-        setLastUpdated(new Date(data.updated_at));
+        setLastUpdated(latestDeviceReadingAt(data));
         setBackendOnline(true);
         socket = new WebSocket(`${socketBase}/ws/dashboard`, ["voltbuddy-v1", `token.${token}`]);
         socket.onopen = () => setBackendOnline(true);
@@ -143,7 +157,7 @@ export default function App() {
             if (!settingsDirty.current) {
               setSettingsDraft(next.pluggy?.settings || emptyStatus.pluggy.settings);
             }
-            setLastUpdated(new Date(next.updated_at));
+            setLastUpdated(latestDeviceReadingAt(next));
             setBackendOnline(true);
           } catch {
             // Ignore malformed frames and retain the last known dashboard state.

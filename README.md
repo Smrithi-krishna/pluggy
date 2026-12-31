@@ -172,7 +172,7 @@ npm run build
 
 Automated backend tests exercise status/auth, strict battery payload validation, WebSocket updates and disconnect state, settings persistence/synchronization, low/full threshold alerts and deduplication, and persistent reminder behavior. They use mocked Windows battery readings and an in-process test client; passing tests do not establish physical-device Wi-Fi behavior.
 
-Latest local verification: **23 backend tests passed** and **`npm run build` succeeded**. Pytest reports one upstream Starlette deprecation warning about its `httpx` test-client integration. Android compilation was not run because this checkout does not include a Gradle wrapper and no Gradle/Android SDK executable was available in the environment.
+Latest local verification: **27 backend tests passed** and **`npm run build` succeeded**. Pytest reports one upstream Starlette deprecation warning about its `httpx` test-client integration. Android compilation was not run because this checkout does not include a Gradle wrapper and no Gradle/Android SDK executable was available in the environment.
 
 ### Not verified in this environment
 
@@ -189,4 +189,4 @@ Android build/install, physical phone pairing, and Windows network/firewall beha
 
 The pairing token authenticates HTTP/WebSocket access, and incoming battery messages are strictly validated. The token is persisted locally and is not included in frontend source or build configuration. However, the current LAN transport is plain HTTP/WebSocket (`ws://`), not TLS: a trusted Wi-Fi network is required, and a nearby network observer could potentially capture the token/traffic. Do not expose port 8000 to the public internet or use VoltBuddy on an untrusted network. Windows Firewall should allow only the private-network profile.
 
-Android battery updates depend on the app's active process and OS battery broadcasts; this prototype does not implement a foreground service or guarantee background delivery after Android suspends/kills the app. A reminder rechecks the most recent reading received by the backend, which may be stale if a device disconnected. Browser notification/speech support varies by browser. These constraints do not block local manual controls or the core backend reminder state.
+Android battery updates depend on the app's active process and OS battery broadcasts; this prototype does not implement a foreground service or guarantee background delivery after Android suspends/kills the app. A reminder rechecks the most recent reading received by the backend; an explicitly disconnected device is treated as unavailable, while an idle connected device retains its last known condition. Browser notification/speech support varies by browser. These constraints do not block local manual controls or the core backend reminder state.

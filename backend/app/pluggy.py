@@ -15,7 +15,6 @@ DEFAULT_SETTINGS = {
     "intensity": "balanced",
 }
 SNOOZE_SECONDS = 120
-READING_MAX_AGE_SECONDS = 30
 INTENSITIES = {"quiet", "balanced", "playful"}
 
 
@@ -161,8 +160,6 @@ class PluggyService:
         for reading in connection.execute(
             "SELECT device, percentage, charging, reading_at FROM readings WHERE connected = 1"
         ).fetchall():
-            if (now - datetime.fromisoformat(reading["reading_at"])).total_seconds() > READING_MAX_AGE_SECONDS:
-                continue
             self._evaluate_alerts(
                 connection,
                 reading["device"],
@@ -283,7 +280,7 @@ class PluggyService:
                         "UPDATE alerts SET percentage = ?, updated_at = ? WHERE id = ?",
                         (percentage, _iso(now), existing["id"]),
                     )
-            elif not applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding"}:
+            elif not applies and existing is not None and existing["status"] in {"active", "snoozed", "reminding", "dismissed"}:
                 connection.execute(
                     "UPDATE alerts SET status = 'resolved', remind_at = NULL, updated_at = ? WHERE id = ?",
                     (_iso(now), existing["id"]),
@@ -339,7 +336,6 @@ class PluggyService:
                 still_applies = bool(
                     reading
                     and reading["connected"]
-                    and (now - datetime.fromisoformat(reading["reading_at"])).total_seconds() <= READING_MAX_AGE_SECONDS
                     and (
                         (
                             alert["kind"] == "low"
