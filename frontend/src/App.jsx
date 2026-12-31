@@ -332,7 +332,8 @@ export default function App() {
     utterance.onend = finishSpeech;
     utterance.onerror = finishSpeech;
     // Guard against browsers that drop speech callbacks without firing onend/onerror.
-    speechTimeout.current = window.setTimeout(finishSpeech, 12_000);
+    const estimatedMs = Math.max(8_000, Math.min(60_000, Math.round(message.length * 90 + 4_000)));
+    speechTimeout.current = window.setTimeout(finishSpeech, estimatedMs);
     try {
       window.speechSynthesis.speak(utterance);
     } catch {

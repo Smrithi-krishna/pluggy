@@ -109,7 +109,7 @@ class VoltBuddyService : Service() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             mainHandler.post {
-                if (shouldReconnect && !socketOpen) {
+                if (shouldReconnect && !socketOpen && !connecting) {
                     reconnectDelayMs = INITIAL_RECONNECT_MS
                     mainHandler.removeCallbacks(reconnectRunnable)
                     openSocket()

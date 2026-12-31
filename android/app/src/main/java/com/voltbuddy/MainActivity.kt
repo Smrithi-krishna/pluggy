@@ -57,9 +57,11 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     private var currentAlertId: String? = null
     private var currentAlertExpression = "disconnected"
     private var lastSpokenAlert = ""
+    private var isSpeaking = false
     private var applyingSyncedSettings = false
     private var settingsDirty = false
     private var spinnerInitialized = false
+    private var programmaticSpinnerPosition: Int? = null
     private var notificationPermissionRequestedThisSession = false
     private var textToSpeech: TextToSpeech? = null
 
@@ -149,11 +151,17 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                 textToSpeech?.language = Locale.getDefault()
                 textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        runOnUiThread { pluggyView.expression = "speaking" }
+                        runOnUiThread {
+                            isSpeaking = true
+                            pluggyView.expression = "speaking"
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        runOnUiThread { pluggyView.expression = currentAlertExpression }
+                        runOnUiThread {
+                            isSpeaking = false
+                            pluggyView.expression = currentAlertExpression
+                        }
                     }
 
                     @Deprecated("Required by the Android speech callback API.")
@@ -195,6 +203,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             service?.setListener(null)
             unbindService(serviceConnection)
             bound = false
+            service = null
         }
         super.onStop()
     }
@@ -480,6 +489,11 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                         spinnerInitialized = true
                         return
                     }
+                    if (programmaticSpinnerPosition == position) {
+                        programmaticSpinnerPosition = null
+                        return
+                    }
+                    programmaticSpinnerPosition = null
                     if (!applyingSyncedSettings) settingsDirty = true
                 }
 
@@ -712,20 +726,15 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             .putBoolean("auto_connect", true)
             .apply()
 
-        val activeService = service
-        if (activeService != null) {
-            activeService.connect(host, token)
+        val intent = Intent(this, VoltBuddyService::class.java).apply {
+            action = VoltBuddyService.ACTION_CONNECT
+            putExtra(VoltBuddyService.EXTRA_HOST, host)
+            putExtra(VoltBuddyService.EXTRA_TOKEN, token)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
         } else {
-            val intent = Intent(this, VoltBuddyService::class.java).apply {
-                action = VoltBuddyService.ACTION_CONNECT
-                putExtra(VoltBuddyService.EXTRA_HOST, host)
-                putExtra(VoltBuddyService.EXTRA_TOKEN, token)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
+            startService(intent)
         }
         if (!hasNotificationPermission() && !notificationPermissionRequestedThisSession) {
             notificationPermissionRequestedThisSession = true
@@ -789,7 +798,11 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             }
             soundToggle.isChecked = settings.optBoolean("sound_enabled", true)
             val intensityPosition = listOf("quiet", "balanced", "playful").indexOf(intensity)
-            if (intensityPosition >= 0 && !intensityInput.hasFocus()) {
+            if (intensityPosition >= 0 &&
+                !intensityInput.hasFocus() &&
+                intensityInput.selectedItemPosition != intensityPosition
+            ) {
+                programmaticSpinnerPosition = intensityPosition
                 intensityInput.setSelection(intensityPosition)
             }
             applyingSyncedSettings = false
@@ -824,7 +837,9 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                 anyCharging -> "charging"
                 else -> "idle"
             }
-            pluggyView.expression = currentAlertExpression
+            if (!isSpeaking) {
+                pluggyView.expression = currentAlertExpression
+            }
             pluggyMessage.text = if (!isConnected) "Waiting to connect." else "I’ll keep an eye on things."
             pluggyHint.text = "Friendly reminders, only when a battery needs a hand."
             actionsRow.visibility = View.GONE
@@ -833,11 +848,10 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
 
         currentAlertId = alert.optString("id")
         val alertStatus = alert.optString("status")
-        currentAlertExpression = alert.optString("expression", "concerned")
-        pluggyView.expression = when (alertStatus) {
-            "snoozed" -> "sleeping"
-            "reminding" -> "speaking"
-            else -> currentAlertExpression
+        val alertExpression = alert.optString("expression", "concerned")
+        currentAlertExpression = if (alertStatus == "snoozed") "sleeping" else alertExpression
+        if (!isSpeaking) {
+            pluggyView.expression = currentAlertExpression
         }
         pluggyMessage.text = alert.optString("message")
         pluggyHint.text = when (alertStatus) {
@@ -1123,10 +1137,9 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
         if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             if (granted) {
-                applyingSyncedSettings = true
-                notificationsToggle.isChecked = lastPluggySettings?.optBoolean("notifications_enabled", true) ?: true
-                applyingSyncedSettings = false
-                if (settingsStatusText.text == "Android notification permission is disabled. Enable it to receive alerts.") {
+                if (!settingsDirty) {
+                    refreshNotificationPermissionUi(lastPluggySettings)
+                } else if (settingsStatusText.text == "Android notification permission is disabled. Enable it to receive alerts.") {
                     settingsStatusText.visibility = View.GONE
                 }
             } else {
