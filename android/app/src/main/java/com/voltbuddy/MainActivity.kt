@@ -58,6 +58,8 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     private var currentAlertExpression = "disconnected"
     private var lastSpokenAlert = ""
     private var isSpeaking = false
+    private var speechToken = 0
+    private var speechFallbackRunnable: Runnable? = null
     private var applyingSyncedSettings = false
     private var settingsDirty = false
     private var spinnerInitialized = false
@@ -151,17 +153,22 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                 textToSpeech?.language = Locale.getDefault()
                 textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
+                        val token = utteranceId?.removePrefix("pluggy-alert:")?.toIntOrNull() ?: return
                         runOnUiThread {
-                            isSpeaking = true
-                            pluggyView.expression = "speaking"
+                            if (token == speechToken) {
+                                isSpeaking = true
+                                pluggyView.expression = "speaking"
+                            }
                         }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        runOnUiThread {
-                            isSpeaking = false
-                            pluggyView.expression = currentAlertExpression
-                        }
+                        val token = utteranceId?.removePrefix("pluggy-alert:")?.toIntOrNull() ?: return
+                        runOnUiThread { finishSpeaking(token) }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        onDone(utteranceId)
                     }
 
                     @Deprecated("Required by the Android speech callback API.")
@@ -209,6 +216,11 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     }
 
     override fun onDestroy() {
+        speechToken += 1
+        speechFallbackRunnable?.let { uiHandler.removeCallbacks(it) }
+        speechFallbackRunnable = null
+        isSpeaking = false
+        textToSpeech?.stop()
         textToSpeech?.shutdown()
         super.onDestroy()
     }
@@ -804,6 +816,11 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             ) {
                 programmaticSpinnerPosition = intensityPosition
                 intensityInput.setSelection(intensityPosition)
+                intensityInput.post {
+                    if (programmaticSpinnerPosition == intensityPosition) {
+                        programmaticSpinnerPosition = null
+                    }
+                }
             }
             applyingSyncedSettings = false
             refreshNotificationPermissionUi(settings)
@@ -1143,9 +1160,11 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                     settingsStatusText.visibility = View.GONE
                 }
             } else {
-                applyingSyncedSettings = true
-                notificationsToggle.isChecked = false
-                applyingSyncedSettings = false
+                if (!settingsDirty) {
+                    applyingSyncedSettings = true
+                    notificationsToggle.isChecked = false
+                    applyingSyncedSettings = false
+                }
                 showSettingsMessage("Notification permission denied in Android settings.")
             }
         }
@@ -1177,11 +1196,30 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
         }
     }
 
+    private fun finishSpeaking(expectedToken: Int) {
+        if (expectedToken != speechToken) return
+        speechFallbackRunnable?.let { uiHandler.removeCallbacks(it) }
+        speechFallbackRunnable = null
+        isSpeaking = false
+        pluggyView.expression = currentAlertExpression
+    }
+
     private fun speak(message: String) {
         if (lastPluggySettings?.optBoolean("sound_enabled", true) != false &&
             lastPluggySettings?.optString("intensity", "balanced") != "quiet"
         ) {
-            textToSpeech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "pluggy-alert")
+            val token = ++speechToken
+            speechFallbackRunnable?.let { uiHandler.removeCallbacks(it) }
+            val estimatedMs = (message.length * 90L + 4_000L).coerceIn(8_000L, 60_000L)
+            val fallback = Runnable { finishSpeaking(token) }
+            speechFallbackRunnable = fallback
+            uiHandler.postDelayed(fallback, estimatedMs)
+            isSpeaking = true
+            pluggyView.expression = "speaking"
+            val result = textToSpeech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "pluggy-alert:$token")
+            if (result != TextToSpeech.SUCCESS) {
+                finishSpeaking(token)
+            }
         }
     }
 
