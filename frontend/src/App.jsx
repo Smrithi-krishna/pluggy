@@ -104,13 +104,16 @@ export default function App() {
   const [pairingToken, setPairingToken] = useState("");
   const [settingsDraft, setSettingsDraft] = useState(emptyStatus.pluggy.settings);
   const [settingsMessage, setSettingsMessage] = useState("");
+  const [savingSettings, setSavingSettings] = useState(false);
   const lastAnnouncedAlert = useRef("");
   const lastNotifiedAlert = useRef("");
   const speaking = useRef(false);
   const speechToken = useRef(0);
   const speechTimeout = useRef(null);
   const latestExpression = useRef("idle");
-  const settingsDirty = useRef(false);
+  const settingsRevision = useRef(0);
+  const savedSettingsRevision = useRef(0);
+  const isSettingsDirty = () => settingsRevision.current !== savedSettingsRevision.current;
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
@@ -166,7 +169,7 @@ export default function App() {
         const data = await response.json();
         if (!active) return;
         setStatus(data);
-        if (!settingsDirty.current) {
+        if (!isSettingsDirty()) {
           setSettingsDraft(data.pluggy?.settings || emptyStatus.pluggy.settings);
         }
         setLastUpdated(latestDeviceReadingAt(data) || (data.updated_at ? new Date(data.updated_at) : null));
@@ -178,7 +181,7 @@ export default function App() {
             const next = JSON.parse(frame);
             if (!active) return;
             setStatus(next);
-            if (!settingsDirty.current) {
+            if (!isSettingsDirty()) {
               setSettingsDraft(next.pluggy?.settings || emptyStatus.pluggy.settings);
             }
             setLastUpdated(latestDeviceReadingAt(next) || (next.updated_at ? new Date(next.updated_at) : null));
@@ -274,7 +277,11 @@ export default function App() {
 
   const saveThresholds = async (event) => {
     event.preventDefault();
+    if (savingSettings) return;
     setSettingsMessage("");
+    setSavingSettings(true);
+    const requestRevision = settingsRevision.current;
+    const submittedDraft = settingsDraft;
     try {
       const response = await fetch(`${apiBase}/api/pluggy/settings`, {
         method: "PUT",
@@ -283,27 +290,31 @@ export default function App() {
           Authorization: `Bearer ${pairingToken}`,
         },
         body: JSON.stringify({
-          ...settingsDraft,
-          low_threshold: Number(settingsDraft.low_threshold),
-          full_threshold: Number(settingsDraft.full_threshold),
+          ...submittedDraft,
+          low_threshold: Number(submittedDraft.low_threshold),
+          full_threshold: Number(submittedDraft.full_threshold),
         }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail?.[0]?.msg || result.detail || "Could not save thresholds.");
       setStatus((current) => ({
         ...current,
-        pluggy: { ...pluggy, settings: result },
+        pluggy: { ...(current.pluggy || emptyStatus.pluggy), settings: result },
       }));
-      setSettingsDraft(result);
-      settingsDirty.current = false;
+      savedSettingsRevision.current = requestRevision;
+      if (settingsRevision.current === requestRevision) {
+        setSettingsDraft(result);
+      }
       setSettingsMessage("Pluggy's shared settings saved.");
     } catch (error) {
       setSettingsMessage(String(error.message));
+    } finally {
+      setSavingSettings(false);
     }
   };
 
   const updateSettingsDraft = (patch) => {
-    settingsDirty.current = true;
+    settingsRevision.current += 1;
     setSettingsDraft((current) => ({ ...current, ...patch }));
   };
 
@@ -477,7 +488,7 @@ export default function App() {
             }
           }}>Enable desktop notifications</button>
         )}
-        <button type="submit" disabled={!backendOnline}>Save</button>
+        <button type="submit" disabled={!backendOnline || savingSettings}>{savingSettings ? "Saving…" : "Save"}</button>
         {settingsMessage && <span className="settings-message" role="status">{settingsMessage}</span>}
       </form>
 

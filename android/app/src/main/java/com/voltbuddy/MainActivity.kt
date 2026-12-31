@@ -67,6 +67,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     private val settingsDirty: Boolean
         get() = settingsRevision != savedSettingsRevision
     private var syncedIntensityPosition = 0
+    private var isSavingSettings = false
     private var notificationPermissionRequestedThisSession = false
     private var textToSpeech: TextToSpeech? = null
 
@@ -136,6 +137,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     private lateinit var soundToggle: CheckBox
     private lateinit var intensityInput: Spinner
     private lateinit var notificationPermissionStatusText: TextView
+    private lateinit var saveSettingsButton: Button
     private lateinit var settingsStatusText: TextView
 
     // Alert history
@@ -187,7 +189,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
         val savedHost = addressInput.text.toString().trim()
         val savedToken = pairingTokenInput.text.toString().trim()
         if (savedInstanceState == null &&
-            (autoConnect || savedHost.isNotBlank()) &&
+            autoConnect &&
             savedHost.isNotBlank() &&
             savedToken.length >= 32
         ) {
@@ -521,7 +523,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             textSize = 12f
             setTextColor(COLOR_MUTED)
         }
-        val saveBtn = styledButton("Save shared preferences", COLOR_MINT_DARK, COLOR_WHITE) {
+        saveSettingsButton = styledButton("Save shared preferences", COLOR_MINT_DARK, COLOR_WHITE) {
             savePluggySettings()
         }
         settingsStatusText = TextView(this).apply {
@@ -535,7 +537,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
         prefsCard.addView(notificationPermissionStatusText, params(MATCH_PARENT, WRAP_CONTENT, bottom = 10.dp))
         prefsCard.addView(intensityLabel, params(MATCH_PARENT, WRAP_CONTENT, bottom = 4.dp))
         prefsCard.addView(intensityInput, params(MATCH_PARENT, WRAP_CONTENT, bottom = 12.dp))
-        prefsCard.addView(saveBtn, params(MATCH_PARENT, WRAP_CONTENT))
+        prefsCard.addView(saveSettingsButton, params(MATCH_PARENT, WRAP_CONTENT))
         prefsCard.addView(settingsStatusText, params(MATCH_PARENT, WRAP_CONTENT, top = 8.dp))
         root.addView(prefsCard, params(MATCH_PARENT, WRAP_CONTENT, bottom = 14.dp))
 
@@ -752,10 +754,6 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             startForegroundService(intent)
         } else {
             startService(intent)
-        }
-        if (!hasNotificationPermission() && !notificationPermissionRequestedThisSession) {
-            notificationPermissionRequestedThisSession = true
-            requestNotificationPermission()
         }
     }
 
@@ -1043,6 +1041,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     }
 
     private fun savePluggySettings() {
+        if (isSavingSettings) return
         val host = addressInput.text.toString().trim()
             .removePrefix("http://")
             .removePrefix("https://")
@@ -1057,6 +1056,9 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             showSettingsMessage("Enter the pairing token and valid thresholds (low 1–99, full 50–100, full > low).")
             return
         }
+        isSavingSettings = true
+        saveSettingsButton.isEnabled = false
+        saveSettingsButton.alpha = 0.6f
         val requestRevision = settingsRevision
         val savedIntensityPosition = intensityInput.selectedItemPosition
         val json = JSONObject()
@@ -1073,12 +1075,20 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
         val client = service?.getOkHttpClient() ?: okhttp3.OkHttpClient()
         client.newCall(request).enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, error: java.io.IOException) {
-                runOnUiThread { showSettingsMessage("Could not save Pluggy settings.") }
+                runOnUiThread {
+                    isSavingSettings = false
+                    saveSettingsButton.isEnabled = true
+                    saveSettingsButton.alpha = 1f
+                    showSettingsMessage("Could not save Pluggy settings.")
+                }
             }
 
             override fun onResponse(call: okhttp3.Call, response: Response) {
                 response.use {
                     runOnUiThread {
+                        isSavingSettings = false
+                        saveSettingsButton.isEnabled = true
+                        saveSettingsButton.alpha = 1f
                         if (it.isSuccessful) {
                             syncedIntensityPosition = savedIntensityPosition
                             savedSettingsRevision = requestRevision

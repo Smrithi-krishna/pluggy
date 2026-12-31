@@ -425,21 +425,24 @@ class VoltBuddyService : Service() {
             return
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return
+
         val alertId = activeAlert.optString("id")
         val alertStatus = activeAlert.optString("status")
         val updatedAt = activeAlert.optString("updated_at")
         val message = activeAlert.optString("message")
         val eventKey = "$alertId:$alertStatus:$updatedAt"
         if (eventKey == lastNotificationKey) return
-        lastNotificationKey = eventKey
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return
+        val soundEnabled = (settings?.optBoolean("sound_enabled", true) != false) &&
+            settings?.optString("intensity", "balanced") != "quiet"
+        val channelId = if (soundEnabled) ALERT_CHANNEL_AUDIBLE_ID else ALERT_CHANNEL_SILENT_ID
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, ALERT_CHANNEL_ID)
+            Notification.Builder(this, channelId)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
@@ -451,15 +454,12 @@ class VoltBuddyService : Service() {
             .setContentIntent(openAppIntent())
             .setAutoCancel(true)
 
-        val soundEnabled = (settings?.optBoolean("sound_enabled", true) != false) &&
-            settings?.optString("intensity", "balanced") != "quiet"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (!soundEnabled) builder.setSound(null)
-        } else if (soundEnabled) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && soundEnabled) {
             @Suppress("DEPRECATION")
             builder.setDefaults(Notification.DEFAULT_SOUND)
         }
         manager.notify(ALERT_NOTIFICATION_ID, builder.build())
+        lastNotificationKey = eventKey
     }
 
     private fun updateOngoingNotification(data: JSONObject?) {
@@ -564,10 +564,19 @@ class VoltBuddyService : Service() {
         )
         manager.createNotificationChannel(
             NotificationChannel(
-                ALERT_CHANNEL_ID,
+                ALERT_CHANNEL_AUDIBLE_ID,
                 "Pluggy battery reminders",
                 NotificationManager.IMPORTANCE_DEFAULT,
             ),
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                ALERT_CHANNEL_SILENT_ID,
+                "Pluggy silent battery reminders",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                setSound(null, null)
+            },
         )
     }
 
@@ -624,7 +633,8 @@ class VoltBuddyService : Service() {
         private const val SERVICE_NOTIFICATION_ID = 3700
         private const val ALERT_NOTIFICATION_ID = 3701
         private const val SERVICE_CHANNEL_ID = "voltbuddy-service"
-        private const val ALERT_CHANNEL_ID = "pluggy-battery"
+        private const val ALERT_CHANNEL_AUDIBLE_ID = "pluggy-battery-audible"
+        private const val ALERT_CHANNEL_SILENT_ID = "pluggy-battery-silent"
         private const val HEARTBEAT_INTERVAL_MS = 30_000L
         private const val INITIAL_RECONNECT_MS = 2_000L
         private const val MAX_RECONNECT_MS = 30_000L
