@@ -59,9 +59,13 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     private var lastSpokenAlert = ""
     private var isSpeaking = false
     private var speechToken = 0
+    private var activeSpeechToken: Int? = null
     private var speechFallbackRunnable: Runnable? = null
     private var applyingSyncedSettings = false
-    private var settingsDirty = false
+    private var settingsRevision = 0
+    private var savedSettingsRevision = 0
+    private val settingsDirty: Boolean
+        get() = settingsRevision != savedSettingsRevision
     private var syncedIntensityPosition = 0
     private var notificationPermissionRequestedThisSession = false
     private var textToSpeech: TextToSpeech? = null
@@ -131,6 +135,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     private lateinit var notificationsToggle: CheckBox
     private lateinit var soundToggle: CheckBox
     private lateinit var intensityInput: Spinner
+    private lateinit var notificationPermissionStatusText: TextView
     private lateinit var settingsStatusText: TextView
 
     // Alert history
@@ -154,7 +159,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                     override fun onStart(utteranceId: String?) {
                         val token = utteranceId?.removePrefix("pluggy-alert:")?.toIntOrNull() ?: return
                         runOnUiThread {
-                            if (token == speechToken) {
+                            if (token == activeSpeechToken) {
                                 isSpeaking = true
                                 pluggyView.expression = "speaking"
                             }
@@ -193,7 +198,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
 
     override fun onResume() {
         super.onResume()
-        refreshNotificationPermissionUi(lastPluggySettings)
+        refreshNotificationPermissionUi()
     }
 
     override fun onStart() {
@@ -216,6 +221,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
 
     override fun onDestroy() {
         speechToken += 1
+        activeSpeechToken = null
         speechFallbackRunnable?.let { uiHandler.removeCallbacks(it) }
         speechFallbackRunnable = null
         isSpeaking = false
@@ -442,7 +448,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                if (!applyingSyncedSettings) settingsDirty = true
+                if (!applyingSyncedSettings) settingsRevision += 1
             }
         }
         lowThresholdInput = styledInput("Low % (20)", InputType.TYPE_CLASS_NUMBER).apply {
@@ -466,7 +472,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             setTextColor(COLOR_INK)
             setOnCheckedChangeListener { _, checked ->
                 if (applyingSyncedSettings) return@setOnCheckedChangeListener
-                settingsDirty = true
+                settingsRevision += 1
                 if (checked && !hasNotificationPermission()) {
                     requestNotificationPermission()
                 }
@@ -477,7 +483,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             textSize = 14f
             setTextColor(COLOR_INK)
             setOnCheckedChangeListener { _, _ ->
-                if (!applyingSyncedSettings) settingsDirty = true
+                if (!applyingSyncedSettings) settingsRevision += 1
             }
         }
         val togglesRow = LinearLayout(this).apply {
@@ -485,6 +491,12 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             addView(notificationsToggle, params(0, WRAP_CONTENT).apply { weight = 1f })
             addView(soundToggle, params(0, WRAP_CONTENT).apply { weight = 1f })
         }
+
+        notificationPermissionStatusText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(COLOR_MUTED)
+        }
+        refreshNotificationPermissionUi()
 
         intensityInput = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -497,7 +509,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                     if (position != syncedIntensityPosition) {
-                        settingsDirty = true
+                        settingsRevision += 1
                     }
                 }
 
@@ -519,7 +531,8 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
         }
 
         prefsCard.addView(thresholdRow, params(MATCH_PARENT, WRAP_CONTENT, bottom = 10.dp))
-        prefsCard.addView(togglesRow, params(MATCH_PARENT, WRAP_CONTENT, bottom = 10.dp))
+        prefsCard.addView(togglesRow, params(MATCH_PARENT, WRAP_CONTENT, bottom = 6.dp))
+        prefsCard.addView(notificationPermissionStatusText, params(MATCH_PARENT, WRAP_CONTENT, bottom = 10.dp))
         prefsCard.addView(intensityLabel, params(MATCH_PARENT, WRAP_CONTENT, bottom = 4.dp))
         prefsCard.addView(intensityInput, params(MATCH_PARENT, WRAP_CONTENT, bottom = 12.dp))
         prefsCard.addView(saveBtn, params(MATCH_PARENT, WRAP_CONTENT))
@@ -800,6 +813,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             if (!fullThresholdInput.hasFocus()) {
                 fullThresholdInput.setText(settings.optInt("full_threshold", 100).toString())
             }
+            notificationsToggle.isChecked = settings.optBoolean("notifications_enabled", true)
             soundToggle.isChecked = settings.optBoolean("sound_enabled", true)
             val intensityPosition = listOf("quiet", "balanced", "playful").indexOf(intensity)
             if (intensityPosition >= 0 && !intensityInput.hasFocus()) {
@@ -809,8 +823,8 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                 }
             }
             applyingSyncedSettings = false
-            refreshNotificationPermissionUi(settings)
         }
+        refreshNotificationPermissionUi()
         if (settings.optBoolean("notifications_enabled", true) &&
             !hasNotificationPermission() &&
             !notificationPermissionRequestedThisSession
@@ -1043,6 +1057,8 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             showSettingsMessage("Enter the pairing token and valid thresholds (low 1–99, full 50–100, full > low).")
             return
         }
+        val requestRevision = settingsRevision
+        val savedIntensityPosition = intensityInput.selectedItemPosition
         val json = JSONObject()
             .put("low_threshold", low)
             .put("full_threshold", full)
@@ -1064,8 +1080,8 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
                 response.use {
                     runOnUiThread {
                         if (it.isSuccessful) {
-                            syncedIntensityPosition = intensityInput.selectedItemPosition
-                            settingsDirty = false
+                            syncedIntensityPosition = savedIntensityPosition
+                            savedSettingsRevision = requestRevision
                             showSettingsMessage("Pluggy's shared settings saved.")
                         } else {
                             showSettingsMessage("Settings rejected — check the values.")
@@ -1116,18 +1132,14 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
         )
     }
 
-    private fun refreshNotificationPermissionUi(settings: JSONObject?) {
-        val backendEnabled = settings?.optBoolean("notifications_enabled", true) ?: notificationsToggle.isChecked
+    private fun refreshNotificationPermissionUi() {
         val osGranted = hasNotificationPermission()
-        if (!settingsDirty) {
-            applyingSyncedSettings = true
-            notificationsToggle.isChecked = backendEnabled && osGranted
-            applyingSyncedSettings = false
-        }
-        if (backendEnabled && !osGranted) {
-            showSettingsMessage("Android notification permission is disabled. Enable it to receive alerts.")
-        } else if (settingsStatusText.text == "Android notification permission is disabled. Enable it to receive alerts.") {
-            settingsStatusText.visibility = View.GONE
+        if (osGranted) {
+            notificationPermissionStatusText.text = "Android notification permission: Allowed"
+            notificationPermissionStatusText.setTextColor(COLOR_MINT_DARK)
+        } else {
+            notificationPermissionStatusText.text = "Android notification permission: Disabled in system settings"
+            notificationPermissionStatusText.setTextColor(COLOR_CORAL_DARK)
         }
     }
 
@@ -1139,19 +1151,8 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
-            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-            if (granted) {
-                if (!settingsDirty) {
-                    refreshNotificationPermissionUi(lastPluggySettings)
-                } else if (settingsStatusText.text == "Android notification permission is disabled. Enable it to receive alerts.") {
-                    settingsStatusText.visibility = View.GONE
-                }
-            } else {
-                if (!settingsDirty) {
-                    applyingSyncedSettings = true
-                    notificationsToggle.isChecked = false
-                    applyingSyncedSettings = false
-                }
+            refreshNotificationPermissionUi()
+            if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
                 showSettingsMessage("Notification permission denied in Android settings.")
             }
         }
@@ -1184,7 +1185,8 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
     }
 
     private fun finishSpeaking(expectedToken: Int) {
-        if (expectedToken != speechToken) return
+        if (expectedToken != activeSpeechToken) return
+        activeSpeechToken = null
         speechFallbackRunnable?.let { uiHandler.removeCallbacks(it) }
         speechFallbackRunnable = null
         isSpeaking = false
@@ -1196,6 +1198,7 @@ class MainActivity : Activity(), VoltBuddyService.Listener {
             lastPluggySettings?.optString("intensity", "balanced") != "quiet"
         ) {
             val token = ++speechToken
+            activeSpeechToken = token
             speechFallbackRunnable?.let { uiHandler.removeCallbacks(it) }
             val estimatedMs = (message.length * 90L + 4_000L).coerceIn(8_000L, 60_000L)
             val fallback = Runnable { finishSpeaking(token) }
