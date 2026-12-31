@@ -141,7 +141,7 @@ class MainActivity : Activity() {
         }
         addressInput = EditText(this).apply {
             hint = "Windows laptop IP address"
-            singleLine = true
+            setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(0xFF202630.toInt())
@@ -228,7 +228,7 @@ class MainActivity : Activity() {
         }
         pairingTokenInput = EditText(this).apply {
             hint = "Pairing token from Windows backend"
-            singleLine = true
+            setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             setTextColor(0xFF202630.toInt())
@@ -484,10 +484,16 @@ class MainActivity : Activity() {
         val actions = snoozeButton.parent as? ViewGroup
         if (alert == null) {
             currentAlertId = null
-            currentAlertExpression = "idle"
+            val androidConnected = data.optJSONObject("android")?.optBoolean("connected", false) == true
+            val androidCharging = data.optJSONObject("android")?.optBoolean("charging", false) == true
+            currentAlertExpression = when {
+                !androidConnected -> "disconnected"
+                androidCharging -> "charging"
+                else -> "idle"
+            }
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                 .cancel(NOTIFICATION_ID)
-            pluggyView.expression = "idle"
+            pluggyView.expression = currentAlertExpression
             pluggyMessage.text = "I’ll keep an eye on things."
             pluggyHint.text = "Friendly reminders, only when your battery needs a hand."
             actions?.visibility = ViewGroup.GONE
@@ -568,7 +574,9 @@ class MainActivity : Activity() {
         val soundEnabled = settings.optBoolean("sound_enabled", true) &&
             settings.optString("intensity", "balanced") != "quiet"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setSilent(!soundEnabled)
+            if (!soundEnabled) {
+                builder.setSound(null)
+            }
         } else if (soundEnabled) {
             @Suppress("DEPRECATION")
             builder.setDefaults(Notification.DEFAULT_SOUND)

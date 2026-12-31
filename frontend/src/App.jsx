@@ -194,7 +194,11 @@ export default function App() {
     const supported = typeof window !== "undefined" && "speechSynthesis" in window;
     setSpeechSupported(supported);
     if (!activeAlert) {
-      setPluggyExpression("idle");
+      const android = status.android || {};
+      const windows = status.windows || {};
+      const connected = android.connected || windows.connected;
+      const charging = android.charging || windows.charging;
+      setPluggyExpression(!connected ? "disconnected" : charging ? "charging" : "idle");
       return;
     }
     if (activeAlert.status === "snoozed") {
@@ -240,6 +244,10 @@ export default function App() {
     settings.sound_enabled,
     settings.notifications_enabled,
     settings.intensity,
+    status.android?.connected,
+    status.android?.charging,
+    status.windows?.connected,
+    status.windows?.charging,
   ]);
 
   const saveThresholds = async (event) => {

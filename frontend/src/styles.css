@@ -116,3 +116,66 @@ footer i { padding: 0 5px; color: #c1c4cc; font-style: normal; }
   .threshold-form { gap: 10px; }
   footer { margin-top: 30px; flex-direction: column; align-items: center; text-align: center; }
 }
+
+/* Pluggy's mint-and-coral character system */
+:root {
+  color: #18343b;
+  background: #fbfaf7;
+}
+body { background: #fbfaf7; }
+.topbar { border-bottom-color: #e6eee9; }
+.brand { color: #18343b; }
+.brand-mark { border-radius: 50%; background: #ff8375; box-shadow: 0 5px 12px rgb(255 131 117 / 24%); }
+.brand-light { color: #5b9f8c; }
+.backend-pill { border-color: #dcebe4; background: #fff; color: #648075; }
+.backend-pill.online .status-dot { background: #5ec6a4; box-shadow: 0 0 0 3px #e7f7f0; }
+.intro { padding-top: 58px; }
+.eyebrow { color: #e67668; }
+.eyebrow span { background: #ff8375; }
+h1 em { color: #55ad91; }
+.device-card { border-color: #dfece6; border-radius: 24px; box-shadow: 0 12px 30px rgb(38 105 88 / 7%); }
+.device-icon { color: #ef796c; background: #fff0ed; }
+.laptop .device-icon { color: #4caa8d; background: #e4f7ee; }
+.device-card h2 { color: #18343b; }
+.battery-reading strong { color: #18343b; }
+.battery-fill { background: linear-gradient(90deg, #ff9a8d, #ff7068); }
+.laptop .battery-fill { background: linear-gradient(90deg, #62c7a6, #9cdec3); }
+.charge-status span { color: #ef796c; }
+.pluggy-panel { border-color: #dcebe4; border-radius: 26px; background: linear-gradient(115deg, #eafff5, #fff 66%); box-shadow: 0 14px 35px rgb(38 105 88 / 7%); }
+.pluggy-face-wrap { min-width: 132px; }
+.pluggy-art { width: 132px; height: 145px; overflow: visible; }
+.pluggy-body { transform-origin: 80px 88px; }
+.pluggy-shadow { fill: #b4d9cc; opacity: .5; }
+.pluggy-antenna, .pluggy-arms, .pluggy-legs { fill: none; stroke: #4da98f; stroke-linecap: round; stroke-width: 5; }
+.pluggy-antenna-tip { fill: #ff8375; stroke: #ffb0a6; stroke-width: 3; }
+.pluggy-antenna-glint { fill: #fff5f1; }
+.pluggy-ear { fill: #ff887d; stroke: #f46e67; stroke-width: 2; }
+.pluggy-highlight { fill: #effff8; opacity: .7; }
+.pluggy-screen { stroke: #d9fff0; stroke-width: 3; }
+.pluggy-eye-white { fill: #fff; }
+.pluggy-eye-pupil { fill: #5bdbc0; stroke: #061e28; stroke-width: 3; }
+.pluggy-eye-glint { fill: #fff; }
+.pluggy-mouth, .pluggy-brow { fill: none; stroke: #e6fff6; stroke-linecap: round; stroke-width: 3; }
+.pluggy-smile { fill: #ff766d; stroke: none; }
+.pluggy-speaking-mouth { fill: #ff766d; stroke: #ffd4ca; stroke-width: 2; }
+.pluggy-blush { fill: #ff766d; opacity: .9; }
+.pluggy-heart-ring { fill: #fff9f4; stroke: #ff8a7c; stroke-width: 3; }
+.pluggy-heart { fill: #ff766d; }
+.pluggy-bolt { fill: none; stroke: #ffca4a; stroke-linecap: round; stroke-linejoin: round; stroke-width: 5; }
+.pluggy-confetti { fill: none; stroke: #ff9a5e; stroke-linecap: round; stroke-width: 4; }
+.pluggy-z { fill: #4db69c; font: 800 16px "Segoe UI", sans-serif; }
+.pluggy-z-small { font-size: 11px; }
+.pluggy-name { color: #e67668; font-size: 12px; letter-spacing: .3px; }
+.pluggy-kicker { color: #4caa8d; }
+.pluggy-content h2 { color: #18343b; }
+.pluggy-actions button, .threshold-form button { background: #ff7c70; box-shadow: 0 5px 12px rgb(255 124 112 / 18%); }
+.pluggy-actions button:nth-child(2) { color: #527166; background: #edf5f1; box-shadow: none; }
+.pluggy-actions .remind-action { color: #397c69; background: #def5eb; box-shadow: none; }
+.voice-button { color: #4caa8d; }
+.threshold-form { border-color: #dfece6; border-radius: 20px; box-shadow: 0 8px 22px rgb(38 105 88 / 5%); }
+.threshold-form button { background: #5cb495; box-shadow: 0 5px 12px rgb(92 180 149 / 18%); }
+
+@media (max-width: 620px) {
+  .pluggy-face-wrap { min-width: 82px; }
+  .pluggy-art { width: 92px; height: 112px; }
+}
