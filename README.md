@@ -106,7 +106,7 @@ Open the Vite URL (normally `http://localhost:5173`) **in a browser on the Windo
 2. Select a phone/emulator and run the `app` configuration. For a physical device, enable USB debugging or install an APK built from Android Studio.
 3. Keep the phone and laptop on the same Wi-Fi. Enter the laptop's current Wi-Fi IPv4 address and the pairing token printed by the backend, then tap **Connect**.
 4. Android reads battery state through `ACTION_BATTERY_CHANGED`; no battery-reading runtime permission is needed. Android 13+ asks for notification permission only after the user enables notifications.
-5. The app sends its current reading on connect and on Android battery-change broadcasts. **Send test update** sends the current reading immediately.
+5. The app sends its current reading on connect and on Android battery-change broadcasts. While connected it also sends a heartbeat every 30 seconds so the backend knows the connection is alive. Heartbeats carry no battery data and do not change the reading time. **Send test update** sends the current reading immediately.
 6. If the connection drops, verify the address, backend, firewall, and router client isolation. The Android app and dashboard retry after network interruptions.
 
 `psutil` may report no battery on a desktop or unsupported laptop. In that case the backend can be connected while the Windows battery percentage is shown as unavailable.
@@ -172,7 +172,7 @@ npm run build
 
 Automated backend tests exercise status/auth, strict battery payload validation, WebSocket updates and disconnect state, settings persistence/synchronization, low/full threshold alerts and deduplication, and persistent reminder behavior. They use mocked Windows battery readings and an in-process test client; passing tests do not establish physical-device Wi-Fi behavior.
 
-Latest local verification: **29 backend tests passed** and **`npm run build` succeeded**. Pytest reports one upstream Starlette deprecation warning about its `httpx` test-client integration. Android compilation was not run because this checkout does not include a Gradle wrapper and no Gradle/Android SDK executable was available in the environment.
+Latest local verification: **35 backend tests passed** and **`npm run build` succeeded**. Pytest reports one upstream Starlette deprecation warning about its `httpx` test-client integration. Android compilation was not run because this checkout does not include a Gradle wrapper and no Gradle/Android SDK executable was available in the environment.
 
 ### Not verified in this environment
 
@@ -189,4 +189,4 @@ Android build/install, physical phone pairing, and Windows network/firewall beha
 
 The pairing token authenticates HTTP/WebSocket access, and incoming battery messages are strictly validated. The token is persisted locally and is not included in frontend source or build configuration. However, the current LAN transport is plain HTTP/WebSocket (`ws://`), not TLS: a trusted Wi-Fi network is required, and a nearby network observer could potentially capture the token/traffic. Do not expose port 8000 to the public internet or use VoltBuddy on an untrusted network. Windows Firewall should allow only the private-network profile.
 
-Android battery updates depend on the app's active process and OS battery broadcasts; this prototype does not implement a foreground service or guarantee background delivery after Android suspends/kills the app. A reminder rechecks the most recent reading received by the backend; an explicitly disconnected device is treated as unavailable, while an idle connected device retains its last known condition. Browser notification/speech support varies by browser. These constraints do not block local manual controls or the core backend reminder state.
+Android battery updates depend on the app's active process and OS battery broadcasts; this prototype does not implement a foreground service or guarantee background delivery after Android suspends/kills the app. A reminder re-checks the last known battery condition of a connected device. Connection freshness comes from heartbeats (every 30 seconds from Android). A device with no heartbeat or battery message for 15 minutes is treated as expired; an explicitly disconnected device is treated as unavailable immediately. Both cases stop stale readings from triggering alerts. After a backend restart, devices stay disconnected until they reconnect. Browser notification/speech support varies by browser. These constraints do not block local manual controls or the core backend reminder state.

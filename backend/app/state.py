@@ -30,19 +30,28 @@ class BatteryState:
         async with self._lock:
             if not connected:
                 self.pluggy.mark_disconnected("android")
-            self.android = self.android.model_copy(
-                update={"connected": connected, "updated_at": utc_now()}
-            )
+            update: dict[str, Any] = {"connected": connected, "updated_at": utc_now()}
+            if connected:
+                update["seen_at"] = utc_now()
+            self.android = self.android.model_copy(update=update)
         await self.broadcast()
+
+    async def touch_android(self) -> None:
+        """Heartbeat: refresh connection freshness only. No reading, alert, or broadcast."""
+        async with self._lock:
+            self.android = self.android.model_copy(update={"seen_at": utc_now()})
+            self.pluggy.touch_connection("android")
 
     async def update_android(self, percentage: int, charging: bool) -> None:
         async with self._lock:
+            now = utc_now()
             self.android = DeviceBattery(
                 connected=True,
                 percentage=percentage,
                 charging=charging,
-                updated_at=utc_now(),
-                reading_at=utc_now(),
+                updated_at=now,
+                reading_at=now,
+                seen_at=now,
             )
             self.pluggy.record_battery("android", percentage, charging)
         await self.broadcast()
@@ -57,6 +66,7 @@ class BatteryState:
                 charging=charging,
                 updated_at=utc_now(),
                 reading_at=utc_now() if percentage is not None else self.windows.reading_at,
+                seen_at=utc_now() if connected else self.windows.seen_at,
             )
             if percentage is not None and charging is not None:
                 self.pluggy.record_battery("windows", percentage, charging)

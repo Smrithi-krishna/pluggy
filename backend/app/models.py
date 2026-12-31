@@ -38,6 +38,7 @@ class DeviceBattery(BaseModel):
     charging: Optional[bool] = None
     updated_at: Optional[datetime] = None
     reading_at: Optional[datetime] = None
+    seen_at: Optional[datetime] = None
 
 
 class BatteryStatus(BaseModel):
